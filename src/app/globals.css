@@ -1,8 +1,9 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: dark;
+  --background: #111316;
+  --foreground: #f4f4f5;
 }
 
 @theme inline {
@@ -12,15 +13,70 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
+html,
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  scrollbar-color: #3f3f46 #18181b;
+}
+
+::selection {
+  background: rgba(249, 115, 22, 0.35);
+  color: #fff;
+}
+
+/* Native Range Slider — separated WebKit & Firefox pseudo-elements */
+input[type="range"].firelab-slider {
+  appearance: none;
+  height: 1.5rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].firelab-slider:focus-visible {
+  outline: 2px solid #f97316;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+input[type="range"].firelab-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: #3f3f46;
+}
+
+input[type="range"].firelab-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #f97316;
+  border: 2px solid #18181b;
+}
+
+input[type="range"].firelab-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: #3f3f46;
+}
+
+input[type="range"].firelab-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: #f97316;
+}
+
+input[type="range"].firelab-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 2px solid #18181b;
+  border-radius: 50%;
+  background: #f97316;
 }
