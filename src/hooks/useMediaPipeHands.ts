@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import type { HandLandmarker } from '@mediapipe/tasks-vision';
 import {
   CameraPermissionState,
   HandTransform,
@@ -10,31 +9,84 @@ import {
   TrackingPhase,
 } from '@/types/ar';
 import { AR_CONFIG } from '@/config/arConfig';
-import { HandDetection, HandTracker, videoIntrinsics } from '@/lib/handTracking';
-import { assignHands, palmOf, removeDuplicates, SlotMemory } from '@/lib/handSlots';
-
-const MODEL_ASSET_URL =
-  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+import { BodyDetector } from '@/lib/bodyDetector';
+import { BodyTracker } from '@/lib/bodyPose';
+import { type DetectionResult, grabFrame, HandDetector } from '@/lib/handDetector';
+import { HandPipeline } from '@/lib/handPipeline';
+import { videoIntrinsics } from '@/lib/handTracking';
+import type { LookAt } from '@/lib/regionDetector';
+import { landmarkRecorder } from '@/lib/recorder';
 
 /** The camera sits at the origin; its FOV is matched to the webcam by the stage. */
 export const AR_CAMERA = { fov: AR_CONFIG.camera.videoFovYDeg, z: 0 };
 
-const EMPTY_HAND = (): HandTransform => ({
+export const EMPTY_HAND = (): HandTransform => ({
   detected: false,
   confidence: 0,
   handedness: 'Right',
   position: new THREE.Vector3(),
   quaternion: new THREE.Quaternion(),
   handednessConfidence: 0,
+  foreshortened: false,
+  capturedAt: 0,
+  velocity: new THREE.Vector3(),
+  angularVelocity: new THREE.Vector3(),
   scale: 1,
   gesture: 'none',
+  index: { knuckle: 0, middle: 0, end: 0, bend: 0, visibility: 0, noise: 0 },
+  gripCurl: 0,
   points: [],
 });
 
-export function useMediaPipeHands(active: boolean) {
+/** More pixels for far hands, but only if the camera gives them at the same frame rate and shape. */
+async function sharpen(track: MediaStreamTrack | undefined) {
+  const now = track?.getSettings();
+  const most = track?.getCapabilities?.().width?.max ?? 0;
+  if (!AR_CONFIG.farHand.fullHd || !track || !now?.width || !now.height || !now.frameRate || most < 1920 || now.width >= 1920) return;
+  const height = Math.round((1920 * now.height) / now.width);
+  try {
+    await track.applyConstraints({
+      ...(now.deviceId ? { deviceId: { exact: now.deviceId } } : {}),
+      width: { exact: 1920 },
+      height: { exact: height },
+      frameRate: { min: now.frameRate - 1, ideal: now.frameRate },
+    });
+  } catch {
+    // Not at this frame rate: speed matters more, so the camera stays as it was
+  }
+}
+
+/** Camera space to a place on the picture, 0..1 */
+function onPicture(p: THREE.Vector3 | null, aspect: number): LookAt {
+  if (!p || p.z > -0.05) return null;
+  const k = videoIntrinsics(aspect);
+  return { x: 0.5 + p.x / -p.z / k.tanX / 2, y: 0.5 - p.y / -p.z / k.tanY / 2 };
+}
+
+export interface BodyLink {
+  tracker: BodyTracker;
+  /** Set while the stock is at or near the shoulder: look more often */
+  near: boolean;
+  /** Where the free hand would take the forend (camera space) */
+  forend: THREE.Vector3 | null;
+}
+
+/** @param bodyWanted also track the shoulders, for a weapon with a stock */
+export function useMediaPipeHands(active: boolean, bodyWanted = false) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const landmarkerRef = useRef<HandLandmarker | null>(null);
+  /** Synced mode only: shows each analysed picture together with the pose found in it */
+  const pictureRef = useRef<HTMLCanvasElement | null>(null);
+  const detectorRef = useRef<HandDetector | null>(null);
+  /** Capture time of the picture on screen right now */
+  const pictureTimeRef = useRef(0);
+  /** Hold the picture back to match the detection, instead of predicting the gun forward */
+  const [syncPicture, setSyncPicture] = useState(false);
+  const syncRef = useRef(syncPicture);
+  useEffect(() => {
+    syncRef.current = syncPicture;
+  }, [syncPicture]);
+  const resultRef = useRef<((r: DetectionResult) => void) | null>(null);
   const startingRef = useRef(false);
 
   const [permissionState, setPermissionState] = useState<CameraPermissionState>('idle');
@@ -50,23 +102,43 @@ export function useMediaPipeHands(active: boolean) {
   const supportRef = useRef<HandTransform>(EMPTY_HAND());
   const gunAlphaRef = useRef(0);
   const supportAlphaRef = useRef(0);
-  const [gunTracker] = useState(() => new HandTracker());
-  const [supportTracker] = useState(() => new HandTracker());
-  const gunMemory = useRef<SlotMemory | null>(null);
-  const supportMemory = useRef<SlotMemory | null>(null);
+  const [pipeline] = useState(() => new HandPipeline());
+  const bodyDetectorRef = useRef<BodyDetector | null>(null);
+  const [bodyRef] = useState<{ current: BodyLink }>(() => ({ current: { tracker: new BodyTracker(), near: false, forend: null } }));
+  const aspectRef = useRef(16 / 9);
+  const bodyWantedRef = useRef(bodyWanted);
+  useEffect(() => {
+    bodyWantedRef.current = bodyWanted;
+    if (!bodyWanted) bodyRef.current.tracker.reset();
+    if (!bodyWanted || !active || bodyDetectorRef.current) return;
+    bodyDetectorRef.current = new BodyDetector(({ body, capturedAt }) => {
+      if (!body || !bodyWantedRef.current) return;
+      landmarkRecorder.body(capturedAt, body);
+      const gun = gunRef.current;
+      bodyRef.current.tracker.add(
+        body,
+        capturedAt,
+        videoIntrinsics(aspectRef.current),
+        gun.detected && gun.points.length ? { side: gun.handedness, at: gun.points[0] } : null
+      );
+    });
+  }, [bodyWanted, active, bodyRef]);
+  useEffect(
+    () => () => {
+      bodyDetectorRef.current?.close();
+      bodyDetectorRef.current = null;
+    },
+    [active]
+  );
+  const seenRef = useRef({ gun: -Infinity, support: -Infinity });
   const prefRef = useRef(gunHandPref);
   const lockedRef = useRef(handLocked);
   useEffect(() => {
     // Choosing the other hand in settings must release the current one
-    if (prefRef.current !== gunHandPref) {
-      gunMemory.current = null;
-      supportMemory.current = null;
-      gunTracker.reset();
-      supportTracker.reset();
-    }
+    if (prefRef.current !== gunHandPref) pipeline.reset();
     prefRef.current = gunHandPref;
     lockedRef.current = handLocked;
-  }, [gunHandPref, handLocked, gunTracker, supportTracker]);
+  }, [gunHandPref, handLocked, pipeline]);
 
   const [diagnostics, setDiagnostics] = useState<TrackingDiagnostics>({
     handDetected: false,
@@ -76,6 +148,15 @@ export function useMediaPipeHands(active: boolean) {
     cvMs: 0,
     fps: 0,
     cvMaxMs: 0,
+    latencyMs: 0,
+    deliveryMs: 0,
+    captureKnown: false,
+    predictedMs: 0,
+    detector: 'loading',
+    shoulders: 'off',
+    cameraFps: 0,
+    skippedPerSec: 0,
+    foreshortened: false,
     phase: 'searching',
     handedness: 'Right',
     handednessConfidence: 0,
@@ -83,41 +164,22 @@ export function useMediaPipeHands(active: boolean) {
   });
 
   useEffect(() => {
-    if (!active || landmarkerRef.current) return;
+    if (!active) return;
+    const detector = new HandDetector((r) => resultRef.current?.(r));
+    detectorRef.current = detector;
     let cancelled = false;
-    (async () => {
-      try {
-        const vision = await import('@mediapipe/tasks-vision');
-        const fileset = await vision.FilesetResolver.forVisionTasks('/mediapipe/wasm');
-        const make = (delegate: 'GPU' | 'CPU') =>
-          vision.HandLandmarker.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: MODEL_ASSET_URL, delegate },
-            runningMode: 'VIDEO',
-            numHands: 2,
-            minHandDetectionConfidence: 0.5,
-            minHandPresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
-          });
-        let lm: HandLandmarker;
-        try {
-          lm = await make('GPU');
-        } catch {
-          lm = await make('CPU');
-        }
-        if (cancelled) lm.close();
-        else {
-          landmarkerRef.current = lm;
-          setModelReady(true);
-        }
-      } catch (err) {
-        if (!cancelled)
-          setErrorMessage(
-            `Hand tracking model failed to load${err instanceof Error ? `: ${err.message}` : ''}. It needs an internet connection the first time.`
-          );
-      }
-    })();
+    detector.start().then(
+      () => !cancelled && setModelReady(true),
+      (err) =>
+        !cancelled &&
+        setErrorMessage(
+          `Hand tracking model failed to load${err instanceof Error ? `: ${err.message}` : ''}. It needs an internet connection the first time.`
+        )
+    );
     return () => {
       cancelled = true;
+      detector.close();
+      detectorRef.current = null;
     };
   }, [active]);
 
@@ -125,15 +187,13 @@ export function useMediaPipeHands(active: boolean) {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
-    gunTracker.reset();
-    supportTracker.reset();
-    gunMemory.current = null;
-    supportMemory.current = null;
+    pipeline.reset();
+    seenRef.current = { gun: -Infinity, support: -Infinity };
     gunRef.current = EMPTY_HAND();
     supportRef.current = EMPTY_HAND();
     gunAlphaRef.current = 0;
     supportAlphaRef.current = 0;
-  }, [gunTracker, supportTracker]);
+  }, [pipeline]);
 
   const startCamera = useCallback(
     async (deviceId?: string) => {
@@ -162,6 +222,7 @@ export function useMediaPipeHands(active: boolean) {
           v.play().catch(() => {});
         }
         setPermissionState('granted');
+        await sharpen(stream.getVideoTracks()[0]);
         const all = await navigator.mediaDevices.enumerateDevices();
         setDevices(all.filter((d) => d.kind === 'videoinput'));
         const id = stream.getVideoTracks()[0]?.getSettings().deviceId;
@@ -207,158 +268,230 @@ export function useMediaPipeHands(active: boolean) {
   useEffect(() => {
     if (!active || permissionState !== 'granted') return;
     const cfg = AR_CONFIG.tracking;
+    let stopped = false;
     let rafId = 0;
-    let newFrame = false;
     let watched: HTMLVideoElement | null = null;
     let frameCallback = 0;
     let lastT = performance.now();
-    let windowStart = lastT;
-    let frames = 0;
-    let cvSum = 0;
-    let cvMax = 0;
+    /** Measured time between screen refreshes */
+    let refreshMs = 1000 / 60;
+    let lastResultAt = -Infinity;
+    /** Capture time of the newest picture, and how many screen refreshes it has been through */
+    let presenting: { capturedAt: number; refreshes: number } | null = null;
+
+    const fresh = () => ({
+      since: performance.now(),
+      cameraFrames: 0,
+      results: 0,
+      cvSum: 0,
+      cvMax: 0,
+      latencySum: 0,
+      latencyCount: 0,
+      ageSum: 0,
+      ageCount: 0,
+      deliverySum: 0,
+      skipped: detectorRef.current?.skipped ?? 0,
+    });
+    let stats = fresh();
 
     /** Hold the last pose, then fade. Returns true once fully gone. */
     const updateAlpha = (
       ref: React.MutableRefObject<number>,
-      seenAt: number | undefined,
+      seenAt: number,
+      holdMs: number,
       now: number,
       dtMs: number
     ) => {
-      const lost = seenAt === undefined ? Infinity : now - seenAt;
-      if (lost > cfg.holdMs) ref.current = Math.max(0, ref.current - dtMs / cfg.fadeOutMs);
+      const lost = now - seenAt;
+      if (lost > holdMs) ref.current = Math.max(0, ref.current - dtMs / cfg.fadeOutMs);
       else if (lost < 100) ref.current = Math.min(1, ref.current + dtMs / cfg.fadeInMs);
-      return ref.current === 0 && lost > cfg.holdMs;
+      return ref.current === 0 && lost > holdMs;
     };
 
-    // Fires once per real camera frame. (currentTime advances on every screen refresh for a live
-    // stream, which made the detector analyse each frame twice.)
-    const onVideoFrame = () => {
-      newFrame = true;
-      if (watched) frameCallback = watched.requestVideoFrameCallback(onVideoFrame);
+    // Fires once per real camera frame
+    const onVideoFrame: VideoFrameRequestCallback = (_, meta) => {
+      if (stopped || !watched) return;
+      frameCallback = watched.requestVideoFrameCallback(onVideoFrame);
+      stats.cameraFrames++;
+      if (!syncRef.current) {
+        const known = typeof meta.captureTime === 'number' && meta.captureTime > 0;
+        const captured = known ? meta.captureTime! : performance.now();
+        pictureTimeRef.current = captured;
+        // Drawn during this refresh, visible from the next. (expectedDisplayTime is no use here:
+        // some browsers report it hundreds of ms off or already in the past.)
+        stats.latencySum += performance.now() + refreshMs - captured;
+        stats.latencyCount++;
+        const age = captured - gunRef.current.capturedAt;
+        if (gunRef.current.detected && age < 200) {
+          stats.ageSum += age;
+          stats.ageCount++;
+        }
+      }
+      const detector = detectorRef.current;
+      if (!detector?.ready) return;
+      detector.lookAt = bodyWantedRef.current ? onPicture(bodyRef.current.forend, aspectRef.current) : null;
+      grabFrame(watched, meta, performance.now()).then(
+        (frame) => (stopped ? frame.image.close() : detector.push(frame)),
+        () => {} // the video can be torn down mid-grab
+      );
     };
+
+    const drawPicture = (image: VideoFrame | ImageBitmap) => {
+      const canvas = pictureRef.current;
+      if (!canvas) return;
+      const w = 'displayWidth' in image ? image.displayWidth : image.width;
+      const h = 'displayHeight' in image ? image.displayHeight : image.height;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      canvas.getContext('2d', { alpha: false })?.drawImage(image, 0, 0, w, h);
+    };
+
+    resultRef.current = ({ frame, hands, zoomed, detectMs }) => {
+      const video = videoRef.current;
+      if (stopped || !video?.videoWidth) return;
+      const now = performance.now();
+      lastResultAt = now;
+      landmarkRecorder.frame(frame.capturedAt, detectMs, hands);
+
+      if (syncRef.current) {
+        drawPicture(frame.image);
+        pictureTimeRef.current = frame.capturedAt;
+        presenting = { capturedAt: frame.capturedAt, refreshes: 0 };
+      }
+      pipeline.preferred = prefRef.current;
+      pipeline.locked = lockedRef.current;
+      const gunWasGone = gunAlphaRef.current === 0;
+      const found = pipeline.process(hands, frame.capturedAt, video.videoWidth / video.videoHeight);
+      if (found.gun) {
+        gunRef.current = found.gun;
+        seenRef.current.gun = now;
+        if (gunWasGone && found.gun.handedness !== prefRef.current) {
+          prefRef.current = found.gun.handedness;
+          setGunHandPref(found.gun.handedness);
+        }
+      }
+      if (found.support) {
+        supportRef.current = found.support;
+        seenRef.current.support = now;
+      }
+
+      aspectRef.current = video.videoWidth / video.videoHeight;
+      // Straight after the hands are done, so the two do not compete for the graphics chip
+      if (bodyWantedRef.current && gunAlphaRef.current > 0)
+        bodyDetectorRef.current?.offer(
+          frame,
+          bodyRef.current.near ? AR_CONFIG.body.everyNearMs : AR_CONFIG.body.everyMs
+        );
+
+      stats.results++;
+      stats.cvSum += detectMs;
+      stats.cvMax = Math.max(stats.cvMax, detectMs);
+      stats.deliverySum += frame.receivedAt - frame.capturedAt;
+
+      if (now - stats.since < 500) return;
+      const detector = detectorRef.current;
+      const hand = gunRef.current;
+      const lost = now - seenRef.current.gun;
+      const phase: TrackingPhase =
+        lost < 60
+          ? 'tracked'
+          : gunAlphaRef.current === 0
+            ? 'searching'
+            : lost <= holdFor(hand)
+              ? 'holding'
+              : 'fading';
+      const seconds = (now - stats.since) / 1000;
+      const settings = streamRef.current?.getVideoTracks()[0]?.getSettings();
+      setDiagnostics({
+        handDetected: phase === 'tracked',
+        confidence: hand.confidence,
+        handsCount: found.handsCount,
+        resolution: `${video.videoWidth}×${video.videoHeight}${settings?.frameRate ? ` @ ${Math.round(settings.frameRate)}` : ''}`,
+        cvMs: Math.round((stats.cvSum / stats.results) * 10) / 10,
+        cvMaxMs: Math.round(stats.cvMax * 10) / 10,
+        latencyMs: stats.latencyCount ? Math.round(stats.latencySum / stats.latencyCount) : 0,
+        deliveryMs: Math.round(stats.deliverySum / stats.results),
+        captureKnown: frame.captureKnown,
+        predictedMs: stats.ageCount ? Math.round(stats.ageSum / stats.ageCount) : 0,
+        detector: detector?.info
+          ? `${detector.inWorker ? 'worker' : 'main thread'}, ${detector.info.delegate}${
+              /swiftshader|llvmpipe|software/i.test(detector.info.renderer) ? ' (software!)' : ''
+            }${zoomed ? ', zoomed in' : ''}`
+          : 'loading',
+        shoulders: !bodyWantedRef.current
+          ? 'off'
+          : bodyDetectorRef.current?.state === 'ready'
+            ? `${bodyDetectorRef.current.rate.toFixed(0)}/s, ${bodyDetectorRef.current.detectMs.toFixed(0)} ms, worker`
+            : (bodyDetectorRef.current?.state ?? 'off'),
+        cameraFps: Math.round(stats.cameraFrames / seconds),
+        skippedPerSec: Math.round(((detector?.skipped ?? 0) - stats.skipped) / seconds),
+        fps: Math.round(stats.results / seconds),
+        phase,
+        foreshortened: hand.foreshortened,
+        handedness: hand.handedness,
+        handednessConfidence: Math.round(hand.handednessConfidence * 100) / 100,
+        distanceCm: hand.points.length ? Math.round(-hand.position.z * 100) : 0,
+      });
+      stats = fresh();
+    };
+
+    const holdFor = (hand: HandTransform) =>
+      hand.foreshortened ? cfg.holdForeshortenedMs : cfg.holdMs;
 
     const loop = (now: number) => {
       rafId = requestAnimationFrame(loop);
-      const video = videoRef.current;
-      const lm = landmarkerRef.current;
       const dtMs = Math.min(now - lastT, 100);
       lastT = now;
+      if (dtMs > 0) refreshMs += (dtMs - refreshMs) * 0.05;
 
-      if (updateAlpha(gunAlphaRef, gunMemory.current?.seenAt, now, dtMs)) {
+      // Drawn during one refresh, visible from the next
+      if (presenting && ++presenting.refreshes === 2) {
+        stats.latencySum += now - presenting.capturedAt;
+        stats.latencyCount++;
+      }
+      if (updateAlpha(gunAlphaRef, seenRef.current.gun, holdFor(gunRef.current), now, dtMs)) {
         gunRef.current.detected = false;
-        gunTracker.reset();
+        pipeline.forget('gun');
       }
-      if (updateAlpha(supportAlphaRef, supportMemory.current?.seenAt, now, dtMs)) {
+      if (updateAlpha(supportAlphaRef, seenRef.current.support, cfg.holdMs, now, dtMs)) {
         supportRef.current.detected = false;
-        supportTracker.reset();
+        pipeline.forget('support');
       }
+      if (pictureRef.current)
+        pictureRef.current.style.visibility =
+          syncRef.current && now - lastResultAt < 500 ? 'visible' : 'hidden';
 
-      if (!video || video.readyState < 2 || !video.videoWidth) return;
-      if (watched !== video) {
+      const video = videoRef.current;
+      if (video && watched !== video) {
         watched?.cancelVideoFrameCallback(frameCallback);
         watched = video;
         frameCallback = video.requestVideoFrameCallback(onVideoFrame);
       }
-      if (!lm || !newFrame) return;
-      newFrame = false;
-
-      const t0 = performance.now();
-      const result = lm.detectForVideo(video, now);
-      const cvMs = performance.now() - t0;
-      frames++;
-      cvSum += cvMs;
-      cvMax = Math.max(cvMax, cvMs);
-
-      const videoAspect = video.videoWidth / video.videoHeight;
-      const intrinsics = videoIntrinsics(videoAspect);
-      const all: HandDetection[] = (result.landmarks ?? []).map((landmarks, i) => ({
-        landmarks,
-        worldLandmarks: result.worldLandmarks?.[i],
-        label: result.handednesses?.[i]?.[0]?.categoryName === 'Left' ? 'Left' : 'Right',
-        score: result.handednesses?.[i]?.[0]?.score ?? 0,
-      }));
-      const hands = removeDuplicates(
-        all.filter((h) => h.score >= cfg.minConfidence),
-        videoAspect
-      );
-      const { gun, support } = assignHands(
-        hands,
-        { gun: gunMemory.current, support: supportMemory.current },
-        { now, videoAspect, preferred: prefRef.current, locked: lockedRef.current }
-      );
-
-      const track = (
-        index: number,
-        tracker: HandTracker,
-        ref: React.MutableRefObject<HandTransform>,
-        memory: React.MutableRefObject<SlotMemory | null>
-      ) => {
-        if (index === -1) return;
-        const pose = tracker.update(hands[index], now, intrinsics, hands.length);
-        ref.current = pose;
-        const palm = palmOf(hands[index], videoAspect);
-        memory.current = { x: palm.x, y: palm.y, label: pose.handedness, seenAt: now };
-      };
-      // A hand that changes role must not inherit the other hand's filter history
-      const gunWasGone = gunAlphaRef.current === 0;
-      if (gun !== -1 && gunWasGone) gunTracker.reset();
-      track(gun, gunTracker, gunRef, gunMemory);
-      track(support, supportTracker, supportRef, supportMemory);
-
-      if (gun !== -1 && gunWasGone && gunRef.current.handedness !== prefRef.current) {
-        prefRef.current = gunRef.current.handedness;
-        setGunHandPref(gunRef.current.handedness);
-      }
-
-      if (now - windowStart > 250) {
-        const hand = gunRef.current;
-        const lost = gunMemory.current ? now - gunMemory.current.seenAt : Infinity;
-        const phase: TrackingPhase =
-          lost < 60
-            ? 'tracked'
-            : gunAlphaRef.current === 0
-              ? 'searching'
-              : lost <= cfg.holdMs
-                ? 'holding'
-                : 'fading';
-        const r2 = (v: number) => Math.round(v * 100) / 100;
-        setDiagnostics({
-          handDetected: phase === 'tracked',
-          confidence: hand.confidence,
-          handsCount: hands.length,
-          resolution: `${video.videoWidth}×${video.videoHeight}`,
-          cvMs: Math.round((cvSum / frames) * 10) / 10,
-          cvMaxMs: Math.round(cvMax * 10) / 10,
-          fps: Math.round((frames * 1000) / (now - windowStart)),
-          phase,
-          handedness: hand.handedness,
-          handednessConfidence: r2(hand.handednessConfidence),
-          distanceCm: hand.points.length ? Math.round(-hand.position.z * 100) : 0,
-        });
-        frames = 0;
-        cvSum = 0;
-        cvMax = 0;
-        windowStart = now;
-      }
     };
     rafId = requestAnimationFrame(loop);
     return () => {
+      stopped = true;
+      resultRef.current = null;
       cancelAnimationFrame(rafId);
       watched?.cancelVideoFrameCallback(frameCallback);
     };
-  }, [active, permissionState, gunTracker, supportTracker]);
+  }, [active, permissionState, pipeline, bodyRef]);
 
   useEffect(
     () => () => {
       stopCamera();
-      landmarkerRef.current?.close();
-      landmarkerRef.current = null;
     },
     [stopCamera]
   );
 
   return {
     videoRef,
+    pictureRef,
+    pictureTimeRef,
+    syncPicture,
+    setSyncPicture,
     permissionState,
     errorMessage,
     devices,
@@ -374,6 +507,7 @@ export function useMediaPipeHands(active: boolean) {
     supportRef,
     gunAlphaRef,
     supportAlphaRef,
+    bodyRef,
     diagnostics,
     startCamera,
     stopCamera,

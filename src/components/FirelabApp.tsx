@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   FlipHorizontal2,
   Hand,
   Lock,
+  Repeat,
   Settings,
   Shield,
   Sliders,
@@ -13,64 +14,27 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import {
-  DEFAULT_PISTOL_CALIBRATION,
-  loadPistolCalibration,
-  savePistolCalibration,
-} from '@/data/arCalibration';
+import { DEFAULT_CALIBRATION, loadCalibration, saveCalibration } from '@/data/arCalibration';
 import { AudioSettings } from '@/types/firearm';
-import { ARCalibration, PistolCommand, PistolHud, PistolReadout } from '@/types/ar';
-import { AR_CONFIG } from '@/config/arConfig';
+import type { ARCalibration } from '@/types/ar';
+import {
+  otherWeapon,
+  type WeaponCalibrations,
+  type WeaponCommand,
+  type WeaponHud,
+  type WeaponId,
+  WEAPONS,
+  weaponStatus,
+} from '@/weapons';
+import { emptyPistolReadout } from '@/weapons/pistol/hud';
+import { emptyShotgunReadout } from '@/weapons/shotgun/hud';
+import { initialPistol } from '@/weapons/pistol/machine';
 import { audioEngine } from '@/lib/audio';
 import { useMediaPipeHands } from '@/hooks/useMediaPipeHands';
 import { PistolARStage } from './ar/PistolARStage';
 import { WelcomeOverlay } from './ar/WelcomeOverlay';
 import { DiagnosticsPanel } from './ar/DiagnosticsPanel';
 import { CalibrationPopover } from './ar/CalibrationPopover';
-
-const KEY_COMMANDS: Record<string, PistolCommand> = {
-  ' ': 'triggerDown',
-  m: 'magRelease',
-  r: 'magInsert',
-  t: 'rack',
-  g: 'toggleSupport',
-  h: 'toggleHolster',
-};
-
-const EMPTY_READOUT: PistolReadout = {
-  trigger: 0,
-  triggerArmed: false,
-  grip: 0,
-  magRelease: 0,
-  magReleasePrimed: false,
-  pickUp: 0,
-  align: 0,
-  slidePinch: 0,
-  support: 0,
-  supporting: false,
-  holdingMagazine: false,
-  lastBlocked: '',
-};
-
-function pistolStatus(hud: PistolHud): string {
-  const ammo = `${hud.rounds ?? 0}${hud.chambered ? '+1' : ''}`;
-  if (hud.mode === 'holstered') return 'HOLSTERED';
-  if (hud.safetyOn) return `SAFE · ${ammo}`;
-  switch (hud.mode) {
-    case 'racking':
-      return 'SLIDE HELD · PULL BACK, LET GO';
-    case 'magOut':
-      return hud.holdingMag
-        ? 'BRING MAGAZINE UP TO GRIP'
-        : `NO MAGAZINE${hud.chambered ? ' · 1 CHAMBERED' : ''} · REACH DOWN`;
-    case 'emptyLocked':
-      return 'EMPTY · RAISE THUMB, PRESS DOWN';
-    case 'magInserted':
-      return hud.chambered ? 'MAGAZINE IN' : 'MAGAZINE IN · RACK SLIDE';
-    default:
-      return `${ammo} · 9MM`;
-  }
-}
 
 export function FirelabApp() {
   const [audio, setAudio] = useState<AudioSettings>({
@@ -80,23 +44,36 @@ export function FirelabApp() {
     uiVolume: 0.35,
   });
 
-  const [calibration, setCalibration] = useState<ARCalibration>(
-    () => DEFAULT_PISTOL_CALIBRATION
+  const [weapon, setWeapon] = useState<WeaponId>('pistol');
+  const [calibrations, setCalibrations] = useState<WeaponCalibrations>({
+    pistol: DEFAULT_CALIBRATION,
+    shotgun: DEFAULT_CALIBRATION,
+  });
+  useEffect(
+    () =>
+      setCalibrations({ pistol: loadCalibration('pistol'), shotgun: loadCalibration('shotgun') }),
+    []
   );
-  useEffect(() => setCalibration(loadPistolCalibration()), []);
 
   const [occlusion, setOcclusion] = useState(true);
   const [safetyOn, setSafetyOn] = useState(false);
-  const commandsRef = useRef<PistolCommand[]>([]);
-  const readoutRef = useRef<PistolReadout>({ ...EMPTY_READOUT });
+  const commandsRef = useRef<WeaponCommand[]>([]);
+  const pistolReadoutRef = useRef(emptyPistolReadout());
+  const shotgunReadoutRef = useRef(emptyShotgunReadout());
+  const readoutRefs = useMemo(
+    () => ({ pistol: pistolReadoutRef, shotgun: shotgunReadoutRef }),
+    []
+  );
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const renderFpsRef = useRef(0);
   const [panel, setPanel] = useState<'settings' | 'calibration' | null>(null);
   const [uiVisible, setUiVisible] = useState(true);
 
-  const [hud, setHud] = useState<PistolHud>({
+  const [hud, setHud] = useState<WeaponHud>({
+    weapon: 'pistol',
+    moveCloser: false,
     mode: 'holstered',
-    rounds: AR_CONFIG.pistol.magazineCapacity,
+    rounds: initialPistol().magazine,
     chambered: true,
     slideLocked: false,
     holdingMag: false,
@@ -105,7 +82,7 @@ export function FirelabApp() {
     gunHand: false,
   });
 
-  const hands = useMediaPipeHands(true);
+  const hands = useMediaPipeHands(true, weapon === 'shotgun');
   const { startCamera } = hands;
 
   useEffect(() => audioEngine.updateSettings(audio), [audio]);
@@ -113,25 +90,38 @@ export function FirelabApp() {
     startCamera();
   }, [startCamera]);
 
-  const updateCalibration = useCallback((next: ARCalibration) => {
-    setCalibration(next);
-    savePistolCalibration(next);
-  }, []);
+  const updateCalibration = useCallback(
+    (next: ARCalibration) => {
+      setCalibrations((all) => ({ ...all, [weapon]: next }));
+      saveCalibration(weapon, next);
+    },
+    [weapon]
+  );
+
+  const switchTo = useCallback(
+    (next: WeaponId) => {
+      if (next === weapon) return;
+      audioEngine.playUiSelect();
+      // Keys already queued were meant for the weapon being put away
+      commandsRef.current = [];
+      setWeapon(next);
+    },
+    [weapon]
+  );
 
   const toggleSafety = useCallback(() => {
     audioEngine.playSlideLock();
     setSafetyOn((s) => !s);
   }, []);
 
-  const handleHudChange = useCallback((next: PistolHud) => {
-    setHud((prev) =>
-      (Object.keys(next) as (keyof PistolHud)[]).every((k) => prev[k] === next[k])
-        ? prev
-        : next
-    );
+  const handleHudChange = useCallback((next: WeaponHud) => {
+    setHud((prev) => {
+      const before = prev as unknown as Record<string, unknown>;
+      return Object.entries(next).every(([k, v]) => before[k] === v) ? prev : next;
+    });
   }, []);
 
-  // S = safety, L = hand lock, D = debug, plus a stand-in for every gesture (KEY_COMMANDS)
+  // 1 / 2 = weapon, S = safety, L = hand lock, D = debug, plus a stand-in for every gesture (each weapon's keys)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Leave browser shortcuts such as Cmd+R, and form controls, alone
@@ -140,7 +130,12 @@ export function FirelabApp() {
       const k = e.key.toLowerCase();
       if (k === ' ') e.preventDefault();
       if (e.repeat) return;
-      if (KEY_COMMANDS[k]) commandsRef.current.push(KEY_COMMANDS[k]);
+      // Browsers stay silent until a key or click
+      audioEngine.unlock();
+      const command = WEAPONS[weapon].keys[k];
+      if (command) commandsRef.current.push(command);
+      else if (k === '1') switchTo('pistol');
+      else if (k === '2') switchTo('shotgun');
       else if (k === 's') toggleSafety();
       else if (k === 'l') {
         audioEngine.playUiClick();
@@ -165,7 +160,7 @@ export function FirelabApp() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [toggleSafety, hands]);
+  }, [toggleSafety, hands, weapon, switchTo]);
 
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wake = useCallback(() => {
@@ -184,7 +179,7 @@ export function FirelabApp() {
     hands.permissionState
   );
 
-  const statusText = pistolStatus(hud);
+  const statusText = weaponStatus(hud);
 
   return (
     <div
@@ -195,19 +190,23 @@ export function FirelabApp() {
       onPointerDown={wake}
     >
       <PistolARStage
+        weapon={weapon}
         videoRef={hands.videoRef}
+        pictureRef={hands.pictureRef}
+        pictureTimeRef={hands.pictureTimeRef}
         mirror={hands.mirror}
-        calibration={calibration}
+        calibrations={calibrations}
         occlusion={occlusion}
         debug={showDiagnostics}
         renderFpsRef={renderFpsRef}
         safetyOn={safetyOn}
         commandsRef={commandsRef}
-        readoutRef={readoutRef}
+        readoutRefs={readoutRefs}
         gunRef={hands.gunRef}
         supportRef={hands.supportRef}
         gunAlphaRef={hands.gunAlphaRef}
         supportAlphaRef={hands.supportAlphaRef}
+        bodyLinkRef={hands.bodyRef}
         onHudChange={handleHudChange}
       />
 
@@ -239,8 +238,17 @@ export function FirelabApp() {
               : !hands.modelReady
                 ? 'Loading hand tracking…'
                 : hands.handLocked
-                  ? `Raise your ${hands.gunHandPref.toLowerCase()} hand (locked)`
-                  : 'Raise your hand in front of the camera'}
+                  ? `Raise your ${hands.gunHandPref.toLowerCase()} hand (locked), or move closer`
+                  : 'Raise your hand in front of the camera, or move closer'}
+          </div>
+        </div>
+      )}
+
+      {granted && hud.gunHand && hud.moveCloser && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-8 z-10 flex justify-center">
+          <div className="flex items-center gap-2 rounded-full bg-orange-500/80 px-5 py-2.5 text-base font-semibold text-black backdrop-blur-md">
+            <Hand className="h-5 w-5" />
+            Move closer · trigger finger not clear
           </div>
         </div>
       )}
@@ -252,7 +260,16 @@ export function FirelabApp() {
             diagnostics={hands.diagnostics}
             hud={hud}
             renderFpsRef={renderFpsRef}
-            readoutRef={readoutRef}
+            readoutRefs={readoutRefs}
+            syncPicture={hands.syncPicture}
+            onSyncPicture={hands.setSyncPicture}
+            recordInfo={() => ({
+              videoAspect:
+                (hands.videoRef.current?.videoWidth || 16) /
+                (hands.videoRef.current?.videoHeight || 9),
+              preferred: hands.gunHandPref,
+              weapon,
+            })}
             onClose={() => setShowDiagnostics(false)}
           />
         </div>
@@ -276,7 +293,7 @@ export function FirelabApp() {
               }`}
             />
             <span className="text-[11px] font-semibold tracking-[0.16em]">
-              GLOCK 17
+              {WEAPONS[weapon].name}
             </span>
             <span className="font-mono text-[10px] text-zinc-300">
               {statusText}
@@ -290,6 +307,17 @@ export function FirelabApp() {
         </div>
 
         <div className="absolute right-4 top-4 z-20 flex items-center gap-1.5">
+          {/* Weapon switch */}
+          <button
+            type="button"
+            onClick={() => switchTo(otherWeapon(weapon))}
+            title="Switch weapon (1: pistol, 2: shotgun)"
+            className="flex items-center gap-1.5 rounded-full bg-black/50 px-3 py-1.5 text-[11px] font-medium text-zinc-300 backdrop-blur-md transition-colors hover:bg-black/75"
+          >
+            <Repeat className="h-3 w-3" />
+            <span>{WEAPONS[otherWeapon(weapon)].short}</span>
+          </button>
+
           {/* Hand Lock Toggle */}
           <button
             type="button"
@@ -297,7 +325,7 @@ export function FirelabApp() {
               audioEngine.playUiClick();
               hands.setHandLocked((v) => !v);
             }}
-            title="Lock pistol strictly to chosen hand (L)"
+            title="Lock weapon strictly to chosen hand (L)"
             className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium backdrop-blur-md transition-colors ${
               hands.handLocked
                 ? 'bg-orange-500/25 text-orange-300 ring-1 ring-orange-500/50'
@@ -443,8 +471,7 @@ export function FirelabApp() {
                   </select>
                 )}
                 <div className="border-t border-zinc-800/80 px-2.5 pt-2 text-[10px] leading-relaxed text-zinc-500">
-                  S: Safety · L: Hand lock · D: Debug · Space: Trigger · M: Release
-                  magazine · R: Insert magazine · T: Rack · G: Two-hand hold · H: Holster
+                  1 / 2: Weapon · S: Safety · L: Hand lock · D: Debug · {WEAPONS[weapon].help}
                 </div>
               </div>
             )}
@@ -452,11 +479,11 @@ export function FirelabApp() {
             {panel === 'calibration' && (
               <div className="absolute right-0 top-10">
                 <CalibrationPopover
-                  modelName="Glock 17 Gen 5"
-                  calibration={calibration}
+                  modelName={WEAPONS[weapon].model}
+                  calibration={calibrations[weapon]}
                   onChange={updateCalibration}
                   onReset={() =>
-                    updateCalibration({ ...DEFAULT_PISTOL_CALIBRATION })
+                    updateCalibration({ ...DEFAULT_CALIBRATION })
                   }
                   onClose={() => setPanel(null)}
                 />

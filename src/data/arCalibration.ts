@@ -1,29 +1,33 @@
-import { ARCalibration } from '@/types/ar';
+import type { ARCalibration } from '@/types/ar';
+import type { WeaponId } from '@/weapons';
 
-/** The user's fine-tuning on top of AR_CONFIG.grip, so "no change" is all zeros. */
-export const DEFAULT_PISTOL_CALIBRATION: ARCalibration = {
+/** The user's fine-tuning on top of each weapon's grip point, so "no change" is all zeros. */
+export const DEFAULT_CALIBRATION: ARCalibration = {
   offset: [0, 0, 0],
   rotationOffset: [0, 0, 0],
   baseScale: 1,
 };
 
-const STORAGE_KEY = 'firelab_pistol_ar_cal_v11';
+const STORAGE_KEY: Record<WeaponId, string> = {
+  pistol: 'firelab_pistol_ar_cal_v11',
+  shotgun: 'firelab_shotgun_ar_cal_v1',
+};
 
-export function loadPistolCalibration(): ARCalibration {
-  if (typeof window === 'undefined') return { ...DEFAULT_PISTOL_CALIBRATION };
+export function loadCalibration(weapon: WeaponId): ARCalibration {
+  if (typeof window === 'undefined') return { ...DEFAULT_CALIBRATION };
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_PISTOL_CALIBRATION };
-    return { ...DEFAULT_PISTOL_CALIBRATION, ...JSON.parse(raw) };
+    const raw = window.localStorage.getItem(STORAGE_KEY[weapon]);
+    if (!raw) return { ...DEFAULT_CALIBRATION };
+    return { ...DEFAULT_CALIBRATION, ...JSON.parse(raw) };
   } catch {
-    return { ...DEFAULT_PISTOL_CALIBRATION };
+    return { ...DEFAULT_CALIBRATION };
   }
 }
 
-export function savePistolCalibration(cal: ARCalibration) {
+export function saveCalibration(weapon: WeaponId, cal: ARCalibration) {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cal));
+    window.localStorage.setItem(STORAGE_KEY[weapon], JSON.stringify(cal));
   } catch {
     /* ignore */
   }

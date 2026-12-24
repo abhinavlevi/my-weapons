@@ -31,6 +31,19 @@ export interface PalmPose {
   translation: THREE.Vector3;
 }
 
+/** Weighted on-screen miss of a pose, in millimetres at the hand's distance. */
+export function fitError(pose: PalmPose, obs: JointObservation[]): number {
+  let sum = 0;
+  let total = 0;
+  for (const o of obs) {
+    const p = o.at.clone().applyQuaternion(pose.quaternion).add(pose.translation);
+    const d = Math.max(-p.z, 0.02);
+    sum += o.weight * ((p.x - o.ray.x * d) ** 2 + (p.y - o.ray.y * d) ** 2);
+    total += o.weight;
+  }
+  return Math.sqrt(sum / total) * 1000;
+}
+
 export function palmTemplate(side: HandSide): THREE.Vector3[] {
   return PALM_TEMPLATE.map(({ at }) => new THREE.Vector3(at[0], at[1], -side * at[2]));
 }
@@ -75,61 +88,97 @@ function flippedTilt(q: THREE.Quaternion, view: THREE.Vector3): THREE.Quaternion
   return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
 }
 
-/**
- * Fit the rigid palm to its pixels.
- * @param rays   screen position of each template joint as tan(angle) (x right, y up)
- * @param depths MediaPipe's relative depth per joint, same tan units, + = toward the camera
- */
-export function fitPalm(
+/** One joint used to locate the hand. */
+export interface JointObservation {
+  /** Where the joint is on the hand (hand axes, m) */
+  at: THREE.Vector3;
+  /** Screen position as tan(angle), x right, y up */
+  ray: THREE.Vector2;
+  /** MediaPipe's relative depth, same tan units, + = toward the camera */
+  depth: number;
+  weight: number;
+}
+
+export interface FitOptions {
+  previous: THREE.Quaternion | null;
+  temporalWeight: number;
+  depthWeight: number;
+  outlierMm: number;
+  /** Only refine the previous rotation; never consider the mirror-image tilt */
+  continueOnly: boolean;
+}
+
+export function palmObservations(
   rays: THREE.Vector2[],
   depths: number[],
   side: HandSide,
-  previous: THREE.Quaternion | null
-): PalmPose {
-  const cfg = AR_CONFIG.palmFit;
-  const template = palmTemplate(side);
-  const n = template.length;
+  hiddenWeight = 1
+): JointObservation[] {
+  return palmTemplate(side).map((at, i) => ({
+    at,
+    ray: rays[PALM_TEMPLATE[i].index],
+    depth: depths[PALM_TEMPLATE[i].index],
+    weight: PALM_TEMPLATE[i].weight * (PALM_TEMPLATE[i].index <= 1 ? hiddenWeight : 1),
+  }));
+}
+
+/** Fit the rigid hand to its pixels. The first six observations must be the palm joints. */
+export function fitPalm(obs: JointObservation[], opts: FitOptions): PalmPose {
+  const n = obs.length;
+  const template = obs.map((o) => o.at);
+  const as3 = obs.map((o) => new THREE.Vector3(o.ray.x, o.ray.y, o.depth));
 
   // Starting distance from apparent size, allowing for MediaPipe's depth differences
-  const as3 = rays.map((r, i) => new THREE.Vector3(r.x, r.y, depths[i]));
   let real = 0;
   let seen = 0;
   for (let i = 0; i < n; i++)
     for (let j = i + 1; j < n; j++) {
-      real += template[i].distanceTo(template[j]);
-      seen += as3[i].distanceTo(as3[j]);
+      const w = obs[i].weight * obs[j].weight;
+      real += w * template[i].distanceTo(template[j]);
+      seen += w * as3[i].distanceTo(as3[j]);
     }
   const d0 = THREE.MathUtils.clamp(real / Math.max(seen, 1e-4), 0.12, 4);
 
-  const weightSum = PALM_TEMPLATE.reduce((s, t) => s + t.weight, 0);
-  const meanDepth = PALM_TEMPLATE.reduce((s, t, i) => s + t.weight * depths[i], 0) / weightSum;
+  const weightSum = obs.reduce((s, o) => s + o.weight, 0);
+  const meanDepth = obs.reduce((s, o) => s + o.weight * o.depth, 0) / weightSum;
 
-  const residuals = (q: THREE.Quaternion, t: THREE.Vector3): number[] => {
+  const residuals = (q: THREE.Quaternion, t: THREE.Vector3, trust: number[]): number[] => {
     const p = template.map((v) => v.clone().applyQuaternion(q).add(t));
-    const meanZ = PALM_TEMPLATE.reduce((s, k, i) => s + k.weight * p[i].z, 0) / weightSum;
+    const meanZ = obs.reduce((s, o, i) => s + o.weight * p[i].z, 0) / weightSum;
     const out: number[] = [];
     for (let i = 0; i < n; i++) {
-      const w = Math.sqrt(PALM_TEMPLATE[i].weight) * 1000; // millimetres
+      const w = Math.sqrt(obs[i].weight * trust[i]) * 1000; // millimetres
       const d = Math.max(-p[i].z, 0.02);
       out.push(
-        w * (p[i].x / d - rays[i].x) * d0,
-        w * (p[i].y / d - rays[i].y) * d0,
-        w * cfg.depthWeight * (p[i].z - meanZ - (depths[i] - meanDepth) * d0)
+        w * (p[i].x / d - obs[i].ray.x) * d0,
+        w * (p[i].y / d - obs[i].ray.y) * d0,
+        w * opts.depthWeight * (p[i].z - meanZ - (obs[i].depth - meanDepth) * d0)
       );
     }
     return out;
   };
   const cost = (r: number[]) => r.reduce((s, v) => s + v * v, 0);
+  /** Joints far from where the rest of the hand puts them count for less */
+  const trustFrom = (q: THREE.Quaternion, t: THREE.Vector3) =>
+    template.map((v, i) => {
+      const p = v.clone().applyQuaternion(q).add(t);
+      const d = Math.max(-p.z, 0.02);
+      const off = Math.hypot(p.x / d - obs[i].ray.x, p.y / d - obs[i].ray.y) * d0 * 1000;
+      return Math.min(1, opts.outlierMm / Math.max(off, 1e-6));
+    });
 
   const refine = (q0: THREE.Quaternion) => {
     let q = q0.clone();
-    const centre = template
-      .reduce((s, v) => s.add(v), new THREE.Vector3())
-      .divideScalar(n)
-      .applyQuaternion(q);
-    const ray = rays.reduce((s, r) => s.add(r), new THREE.Vector2()).divideScalar(n);
+    const centre = new THREE.Vector3();
+    const ray = new THREE.Vector2();
+    obs.forEach((o) => {
+      centre.addScaledVector(o.at, o.weight / weightSum);
+      ray.addScaledVector(o.ray, o.weight / weightSum);
+    });
+    centre.applyQuaternion(q);
     let t = new THREE.Vector3(ray.x * d0, ray.y * d0, -d0).sub(centre);
-    let r = residuals(q, t);
+    let trust = new Array<number>(n).fill(1);
+    let r = residuals(q, t, trust);
     let c = cost(r);
     let lambda = 1e-3;
 
@@ -144,76 +193,93 @@ export function fitPalm(
       };
     };
 
-    for (let it = 0; it < cfg.iterations; it++) {
-      const h = 1e-5;
-      const jac = Array.from({ length: 6 }, (_, k) => {
-        const m = moved(Array.from({ length: 6 }, (_, i) => (i === k ? h : 0)));
-        return residuals(m.q, m.t).map((v, i) => (v - r[i]) / h);
-      });
-      const a = jac.map((ji) => jac.map((jj) => ji.reduce((s, v, i) => s + v * jj[i], 0)));
-      const b = jac.map((ji) => -ji.reduce((s, v, i) => s + v * r[i], 0));
-      for (let k = 0; k < 6; k++) a[k][k] *= 1 + lambda;
-      const step = solve(a, b);
-      if (!step) break;
-      const m = moved(step);
-      const nextR = residuals(m.q, m.t);
-      const nextC = cost(nextR);
-      if (nextC < c) {
-        const done = c - nextC < 1e-3;
-        q = m.q;
-        t = m.t;
-        r = nextR;
-        c = nextC;
-        lambda *= 0.3;
-        if (done) break;
-      } else {
-        lambda *= 10;
+    // Two passes: plain, then with outliers turned down
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass === 1) {
+        trust = trustFrom(q, t);
+        r = residuals(q, t, trust);
+        c = cost(r);
+        lambda = 1e-3;
+      }
+      for (let it = 0; it < AR_CONFIG.palmFit.iterations; it++) {
+        const h = 1e-5;
+        const jac = Array.from({ length: 6 }, (_, k) => {
+          const m = moved(Array.from({ length: 6 }, (_, i) => (i === k ? h : 0)));
+          return residuals(m.q, m.t, trust).map((v, i) => (v - r[i]) / h);
+        });
+        const a = jac.map((ji) => jac.map((jj) => ji.reduce((s, v, i) => s + v * jj[i], 0)));
+        const b = jac.map((ji) => -ji.reduce((s, v, i) => s + v * r[i], 0));
+        for (let k = 0; k < 6; k++) a[k][k] *= 1 + lambda;
+        const step = solve(a, b);
+        if (!step) break;
+        const m = moved(step);
+        const nextR = residuals(m.q, m.t, trust);
+        const nextC = cost(nextR);
+        if (nextC < c) {
+          const done = c - nextC < 1e-3;
+          q = m.q;
+          t = m.t;
+          r = nextR;
+          c = nextC;
+          lambda *= 0.3;
+          if (done) break;
+        } else {
+          lambda *= 10;
+        }
       }
     }
-    return { q, t, c: c + (previous ? cfg.temporalWeight * q.angleTo(previous) ** 2 : 0) };
+    const prior = opts.previous ? opts.temporalWeight * q.angleTo(opts.previous) ** 2 : 0;
+    return { q, t, c: c + prior };
   };
 
-  const start = basisFrom(as3);
-  const view = new THREE.Vector3(rays[3].x, rays[3].y, -1).normalize();
-  const candidates = [refine(start), refine(flippedTilt(start, view))];
-  if (previous) candidates.push(refine(previous));
-  const best = candidates.reduce((a, b) => (b.c < a.c ? b : a));
+  const starts: THREE.Quaternion[] = opts.previous ? [opts.previous] : [];
+  if (!opts.previous || !opts.continueOnly) {
+    const start = basisFrom(as3);
+    const view = new THREE.Vector3(obs[3].ray.x, obs[3].ray.y, -1).normalize();
+    starts.push(start, flippedTilt(start, view));
+  }
+  const best = starts.map(refine).reduce((a, b) => (b.c < a.c ? b : a));
   return { quaternion: best.q, translation: best.t };
 }
 
 /** Re-seat a pose at a given distance so the palm still lands on its pixels. */
 export function translationFor(
   quaternion: THREE.Quaternion,
-  rays: THREE.Vector2[],
-  distance: number,
-  side: HandSide
+  obs: JointObservation[],
+  distance: number
 ): THREE.Vector3 {
-  const pts = palmTemplate(side).map((v) => v.applyQuaternion(quaternion));
-  let sum = 0;
-  let mz = 0;
-  PALM_TEMPLATE.forEach((k, i) => {
-    sum += k.weight;
-    mz += k.weight * pts[i].z;
-  });
-  const tz = -distance - mz / sum;
+  const pts = obs.map((o) => o.at.clone().applyQuaternion(quaternion));
+  const sum = obs.reduce((s, o) => s + o.weight, 0);
+  const tz = -distance - obs.reduce((s, o, i) => s + o.weight * pts[i].z, 0) / sum;
   let tx = 0;
   let ty = 0;
-  PALM_TEMPLATE.forEach((k, i) => {
+  obs.forEach((o, i) => {
     const d = -(pts[i].z + tz);
-    tx += k.weight * (rays[i].x * d - pts[i].x);
-    ty += k.weight * (rays[i].y * d - pts[i].y);
+    tx += o.weight * (o.ray.x * d - pts[i].x);
+    ty += o.weight * (o.ray.y * d - pts[i].y);
   });
   return new THREE.Vector3(tx / sum, ty / sum, tz);
 }
 
-/** Weighted mean distance of the palm from the camera plane. */
-export function palmDistance(pose: PalmPose, side: HandSide): number {
-  let sum = 0;
-  let d = 0;
-  palmTemplate(side).forEach((v, i) => {
-    const w = PALM_TEMPLATE[i].weight;
-    sum += w;
-    d -= w * v.applyQuaternion(pose.quaternion).add(pose.translation).z;
-  });
-  return d / sum;
+/** Weighted mean distance of the observed joints from the camera plane. */
+export function palmDistance(pose: PalmPose, obs: JointObservation[]): number {
+  const sum = obs.reduce((s, o) => s + o.weight, 0);
+  return obs.reduce(
+    (d, o) =>
+      d - (o.weight / sum) * o.at.clone().applyQuaternion(pose.quaternion).add(pose.translation).z,
+    0
+  );
 }
+
+/** A closed right hand [knuckles, index side, out of palm] (mm): the shape assumed until seen. */
+const CLOSED_HAND: [number, number, number][] = [
+  [0, 0, 0], [28, 28, 17], [55, 50, 24], [85, 50, 30], [98, 40, 32],
+  [98, 25, 8], [128, 26, 10], [150, 27, 12], [172, 27, 14],
+  [94, 0, 0], [118, 0, 33], [96, 2, 47], [78, 6, 16],
+  [88, -22, 2.5], [105, -22, 33], [90, -21, 45], [76, -20, 17],
+  [71, -42, 8], [90, -40, 25], [82, -38, 38], [68, -36, 18],
+];
+
+/** Joint positions for a right hand; mirror z for a left. */
+export const closedHandShape = () =>
+  CLOSED_HAND.map(([x, y, z]) => new THREE.Vector3(x, y, -z).multiplyScalar(0.001));

@@ -10,17 +10,20 @@ const LINKS = [
   15, 15, 16, 13, 17, 17, 18, 18, 19, 19, 20, 0, 17,
 ];
 
-/** Landmarks and pistol axes: red = barrel, green = up, blue = shooter's right. */
+/** Landmarks and gun axes: red = barrel, green = up, blue = shooter's right. */
 export function DebugOverlay3D({
   handRef,
   alphaRef,
   color,
   showAxes,
+  axesAt,
 }: {
   handRef: React.MutableRefObject<HandTransform>;
   alphaRef: React.MutableRefObject<number>;
   color: string;
   showAxes: boolean;
+  /** Draw the axes here instead of at the hand's own grip */
+  axesAt?: React.RefObject<{ aim: { position: THREE.Vector3; quaternion: THREE.Quaternion } }>;
 }) {
   const groupRef = useRef<THREE.Group>(null);
 
@@ -70,8 +73,9 @@ export function DebugOverlay3D({
     hand.points.forEach((p, i) => attr.setXYZ(i, p.x, p.y, p.z));
     attr.needsUpdate = true;
     if (axes) {
-      axes.position.copy(hand.position);
-      axes.quaternion.copy(hand.quaternion);
+      const at = axesAt?.current.aim ?? hand;
+      axes.position.copy(at.position);
+      axes.quaternion.copy(at.quaternion);
     }
   });
 

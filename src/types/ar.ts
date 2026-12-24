@@ -21,11 +21,34 @@ export interface HandTransform {
   quaternion: THREE.Quaternion;
   /** 0..1 certainty of the left/right vote */
   handednessConfidence: number;
+  /** Barrel pointing nearly along the line of sight, where fingers hide each other */
+  foreshortened: boolean;
+  /** When the camera captured the frame this pose came from (ms, performance.now clock) */
+  capturedAt: number;
+  /** m/s and rad/s in camera space */
+  velocity: THREE.Vector3;
+  angularVelocity: THREE.Vector3;
   /** Prop size multiplier. The scene is in metres, so this is 1 */
   scale: number;
   gesture: GestureType;
+  index: IndexFinger;
+  /** 0 = open, 1 = middle, ring and pinky fully closed */
+  gripCurl: number;
   /** 21 joints in camera space, in metres. Each one projects exactly onto its pixel */
   points: THREE.Vector3[];
+}
+
+export interface IndexFinger {
+  /** Joint angles in degrees, measured on the hand itself, so moving the hand changes nothing */
+  knuckle: number;
+  middle: number;
+  end: number;
+  /** Combined and smoothed; drives the trigger */
+  bend: number;
+  /** 0..1, how far these angles can be trusted */
+  visibility: number;
+  /** Frame-to-frame jitter of the unsmoothed bend, in degrees */
+  noise: number;
 }
 
 export type TrackingPhase = 'searching' | 'tracked' | 'holding' | 'fading';
@@ -39,6 +62,20 @@ export interface TrackingDiagnostics {
   fps: number;
   /** Slowest detection in the last sample window */
   cvMaxMs: number;
+  /** Camera capture to that picture (with its gun) being on screen */
+  latencyMs: number;
+  /** Part of it spent before the browser handed the frame over */
+  deliveryMs: number;
+  /** How far ahead the gun is being predicted, on average */
+  predictedMs: number;
+  /** False: the browser hides capture times, so latency starts at frame arrival */
+  captureKnown: boolean;
+  detector: string;
+  /** Shoulder tracking: readings per second and time per reading */
+  shoulders: string;
+  cameraFps: number;
+  skippedPerSec: number;
+  foreshortened: boolean;
   phase: TrackingPhase;
   handedness: 'Left' | 'Right';
   handednessConfidence: number;
@@ -54,6 +91,9 @@ export type CameraPermissionState =
   | 'error';
 
 export interface PistolHud {
+  weapon: 'pistol';
+  /** The index finger is too unclear at this distance to fire */
+  moveCloser: boolean;
   mode: PistolMode;
   /** Rounds in the seated magazine, null when it is out */
   rounds: number | null;

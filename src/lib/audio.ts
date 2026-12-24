@@ -27,7 +27,7 @@ class FirelabAudioEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
       if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -51,6 +51,16 @@ class FirelabAudioEngine {
       this.driveCurve = curve;
     }
     return this.ctx;
+  }
+
+  /** For recordings: the running context, or null while the browser keeps the page silent. */
+  public running(): AudioContext | null {
+    const ctx = this.ensureContext();
+    return ctx?.state === 'running' ? ctx : null;
+  }
+
+  public mechanicalGain(): number {
+    return this.getGain('mechanical');
   }
 
   private getGain(channel: 'mechanical' | 'ui'): number {
@@ -245,6 +255,56 @@ class FirelabAudioEngine {
     this.playTone(1650 * j, 620, 0.02, 'triangle', g * 0.18, 0.012);
     // Subtle polymer housing knock
     this.playTone(250 * j, 110, 0.032, 'sine', g * 0.18, 0.012);
+  }
+
+  /** 12-gauge blast: longer, lower and louder than the pistol, with no slide cycling */
+  public playShotgunFire() {
+    const g = this.getGain('mechanical');
+    if (g <= 0.001) return;
+    const j = this.jitter(0.04);
+    this.playFilteredNoise(2900 * j, 0.7, 0.045, g * 0.95, 'highpass', 0, 900, true);
+    this.playFilteredNoise(950 * j, 0.6, 0.2, g * 0.95, 'bandpass', 0, 190, true);
+    this.playFilteredNoise(210 * j, 0.9, 0.3, g * 0.95, 'lowpass', 0, 48, true);
+    this.playTone(112 * j, 27, 0.24, 'sine', g * 0.8);
+    this.playFilteredNoise(620 * j, 0.6, 0.75, g * 0.34, 'bandpass', 0.025, 170);
+  }
+
+  /** Forend pulled to the rear: long scrape, then the bolt hits the back */
+  public playForendBack() {
+    const g = this.getGain('mechanical');
+    const j = this.jitter(0.03);
+    this.playFilteredNoise(1500 * j, 1.8, 0.07, g * 0.3, 'bandpass', 0, 950);
+    this.playFilteredNoise(1150 * j, 2, 0.06, g * 0.55, 'bandpass', 0.035, 600, true);
+    this.playTone(210 * j, 80, 0.07, 'triangle', g * 0.35, 0.035);
+  }
+
+  /** Forend pushed home: higher, tighter lock-up */
+  public playForendForward() {
+    const g = this.getGain('mechanical');
+    const j = this.jitter(0.03);
+    this.playFilteredNoise(2100 * j, 2, 0.05, g * 0.28, 'bandpass', 0, 1400);
+    this.playFilteredNoise(1700 * j, 2.2, 0.05, g * 0.6, 'bandpass', 0.025, 800, true);
+    this.playFilteredNoise(3700 * j, 4, 0.022, g * 0.26, 'bandpass', 0.028);
+    this.playTone(260 * j, 95, 0.06, 'triangle', g * 0.32, 0.025);
+  }
+
+  /** A shell pushed past the spring, then the shell stop clicks behind it */
+  public playShellLoad() {
+    const g = this.getGain('mechanical');
+    const j = this.jitter(0.05);
+    this.playFilteredNoise(820 * j, 1.6, 0.13, g * 0.26, 'bandpass', 0, 1300);
+    this.playFilteredNoise(2500 * j, 4.2, 0.026, g * 0.36, 'bandpass', 0.14);
+    this.playTone(620 * j, 260, 0.03, 'triangle', g * 0.22, 0.14);
+  }
+
+  /** Plastic hull on the floor: duller than brass */
+  public playShellBounce() {
+    const g = this.getGain('mechanical') * 0.2;
+    const j = this.jitter(0.08);
+    [[0.34, 1], [0.48, 0.55], [0.57, 0.3]].forEach(([delay, amp]) => {
+      this.playTone(1250 * j, 900 * j, 0.035, 'triangle', g * amp, delay);
+      this.playFilteredNoise(2100 * j, 3, 0.022, g * 0.7 * amp, 'bandpass', delay);
+    });
   }
 
   public playCylinderLatch() {

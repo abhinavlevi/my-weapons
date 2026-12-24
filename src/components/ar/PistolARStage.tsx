@@ -4,32 +4,24 @@ import React, { useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { Environment, Lightformer } from '@react-three/drei';
-import {
-  ARCalibration,
-  HandTransform,
-  PistolCommand,
-  PistolHud,
-  PistolReadout,
-} from '@/types/ar';
-import { AR_CAMERA } from '@/hooks/useMediaPipeHands';
+import type { HandTransform } from '@/types/ar';
+import type { WeaponCalibrations, WeaponCommand, WeaponHud, WeaponId, WeaponReadouts } from '@/weapons';
+import { PistolRig } from '@/weapons/pistol/PistolRig';
+import { SHOTGUN_CONFIG } from '@/weapons/shotgun/config';
+import { SHOTGUN_POINTS } from '@/weapons/shotgun/gestures';
+import { ShotgunRig } from '@/weapons/shotgun/ShotgunRig';
+import { ShotImpact } from '@/weapons/shotgun/impact';
+import { ShotgunLoop } from '@/weapons/shotgun/loop';
+import { wrapPumpHand, wrapTriggerHand } from '@/weapons/shotgun/wrap';
+import { AR_CAMERA, type BodyLink, EMPTY_HAND } from '@/hooks/useMediaPipeHands';
 import { AR_CONFIG } from '@/config/arConfig';
-import { audioEngine } from '@/lib/audio';
-import { GestureEngine, palmCentre, PISTOL_POINTS } from '@/lib/gestureEngine';
-import { coverFovYDeg } from '@/lib/handTracking';
-import {
-  initialPistol,
-  PistolEffect,
-  PistolEvent,
-  pistolReducer,
-  PistolState,
-} from '@/lib/pistolMachine';
+import type { Body } from '@/lib/bodyPose';
+import { coverFovYDeg, predictHand, wrapPointsAroundGrip } from '@/lib/handTracking';
+import { ShotgunDebug } from '@/weapons/shotgun/ShotgunDebug';
+import { BodyMask } from './BodyMask';
 import { DebugOverlay3D } from './DebugOverlay3D';
 import { HandOccluder } from './HandOccluder';
-import {
-  PistolMagazine,
-  PistolVisualState,
-  RealisticPistol,
-} from './RealisticPistol';
+import { ScreenImpact } from './ScreenImpact';
 
 /** Match the 3D camera to the webcam's lens and to the `object-cover` crop. */
 function WebcamCamera({ videoRef }: { videoRef: React.RefObject<HTMLVideoElement | null> }) {
@@ -43,6 +35,54 @@ function WebcamCamera({ videoRef }: { videoRef: React.RefObject<HTMLVideoElement
     camera.fov = fov;
     camera.updateProjectionMatrix();
   });
+  return null;
+}
+
+/** Runs before everything else each frame: moves both hands to where the picture shows them. */
+function PredictHands({
+  sources,
+  views,
+  pictureTimeRef,
+}: {
+  sources: React.MutableRefObject<HandTransform>[];
+  views: React.MutableRefObject<HandTransform>[];
+  pictureTimeRef: React.MutableRefObject<number>;
+}) {
+  const last = useRef<{ hand: HandTransform | null; time: number }[]>([]);
+  useFrame(() => {
+    sources.forEach((source, i) => {
+      const hand = source.current;
+      const time = pictureTimeRef.current;
+      if (last.current[i]?.hand === hand && last.current[i].time === time) return;
+      last.current[i] = { hand, time };
+      views[i].current = predictHand(hand, time - hand.capturedAt);
+    });
+  }, -1);
+  return null;
+}
+
+/** Where the body is in the picture on screen, once per frame, before the gun is placed. */
+function FollowBody({
+  linkRef,
+  viewRef,
+  loopRef,
+  pictureTimeRef,
+}: {
+  linkRef: React.RefObject<BodyLink>;
+  viewRef: React.MutableRefObject<Body | null>;
+  loopRef: React.RefObject<ShotgunLoop>;
+  pictureTimeRef: React.MutableRefObject<number>;
+}) {
+  useFrame((_, delta) => {
+    const { aim, state } = loopRef.current;
+    const rest = aim.shoulder;
+    linkRef.current.forend =
+      state.mode === 'holstered'
+        ? null
+        : SHOTGUN_POINTS.forend.clone().applyQuaternion(aim.quaternion).add(aim.position);
+    viewRef.current = linkRef.current.tracker.at(pictureTimeRef.current, Math.min(delta, 0.05));
+    linkRef.current.near = rest.seated || rest.distance < SHOTGUN_CONFIG.shoulder.away * 1.5;
+  }, -1);
   return null;
 }
 
@@ -71,550 +111,69 @@ function CanvasFade({
   return null;
 }
 
-interface EjectedCasing {
-  active: boolean;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  rot: THREE.Euler;
-  rotVel: THREE.Vector3;
-  age: number;
-}
-
-const MAX_CASINGS = 6;
-
-function EjectedCasingsPool({
-  casingsRef,
-}: {
-  casingsRef: React.MutableRefObject<EjectedCasing[]>;
-}) {
-  const meshes = useRef<THREE.Mesh[]>([]);
-  const geom = useMemo(() => new THREE.CylinderGeometry(0.0048, 0.0048, 0.019, 12), []);
-  const mat = useMemo(
-    () =>
-      new THREE.MeshStandardMaterial({
-        color: '#d4a84f',
-        metalness: 0.92,
-        roughness: 0.22,
-      }),
-    []
-  );
-
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
-    casingsRef.current.forEach((c, i) => {
-      const m = meshes.current[i];
-      if (!m) return;
-      if (!c.active) {
-        m.visible = false;
-        return;
-      }
-      c.age += dt;
-      if (c.age > 1.4) {
-        c.active = false;
-        m.visible = false;
-        return;
-      }
-      c.vel.y -= 9.8 * dt;
-      c.pos.addScaledVector(c.vel, dt);
-      c.rot.x += c.rotVel.x * dt;
-      c.rot.y += c.rotVel.y * dt;
-      c.rot.z += c.rotVel.z * dt;
-      m.visible = true;
-      m.position.copy(c.pos);
-      m.rotation.copy(c.rot);
-    });
-  });
-
-  return (
-    <group>
-      {Array.from({ length: MAX_CASINGS }).map((_, i) => (
-        <mesh
-          key={i}
-          ref={(el) => {
-            if (el) meshes.current[i] = el;
-          }}
-          geometry={geom}
-          material={mat}
-          visible={false}
-        />
-      ))}
-    </group>
-  );
-}
-
-interface DroppedMagazine {
-  /** 'guided' slides down the magazine well, 'falling' is free fall */
-  phase: 'gone' | 'guided' | 'falling';
-  travelled: number;
-  speed: number;
-  velocity: THREE.Vector3;
-  age: number;
-}
-
-interface PistolSimRigProps {
-  gunRef: React.MutableRefObject<HandTransform>;
-  supportRef: React.MutableRefObject<HandTransform>;
-  gunAlphaRef: React.MutableRefObject<number>;
-  supportAlphaRef: React.MutableRefObject<number>;
-  calibration: ARCalibration;
-  safetyOn: boolean;
-  commandsRef: React.MutableRefObject<PistolCommand[]>;
-  readoutRef: React.MutableRefObject<PistolReadout>;
-  onHudChange: (hud: PistolHud) => void;
-}
-
-function PistolSimRig({
-  gunRef,
-  supportRef,
-  gunAlphaRef,
-  supportAlphaRef,
-  calibration,
-  safetyOn,
-  commandsRef,
-  readoutRef,
-  onHudChange,
-}: PistolSimRigProps) {
-  const rootRef = useRef<THREE.Group>(null);
-  const pistolLocalRef = useRef<THREE.Group>(null);
-  const heldMagRef = useRef<THREE.Group>(null);
-  const droppedMagRef = useRef<THREE.Group>(null);
-
-  const machineRef = useRef<PistolState>(initialPistol());
-  const [gestures] = useState(() => new GestureEngine());
-
-  const visualRef = useRef<PistolVisualState>({
-    slideOpen: 0,
-    triggerPull: 0,
-    hasMag: true,
-    magDrop: 0,
-    rounds: AR_CONFIG.pistol.magazineCapacity,
-    chambered: true,
-    safetyOn: false,
-    muzzleFlash: 0,
-  });
-
-  const simRef = useRef({
-    /** Time of the pending SETTLE, or Infinity */
-    settleAt: Infinity,
-    /** Keyboard rack timeline start, or null */
-    keyRackAt: null as number | null,
-    keyHolstered: false,
-    keySupport: false,
-    slideCyclePulse: 0,
-    recoilPos: 0,
-    recoilVel: 0,
-    /** 0..1 eased two-hand support */
-    support: 0,
-    steadied: new THREE.Quaternion(),
-    wasVisible: false,
-    lastGun: null as HandTransform | null,
-    lastSupport: null as HandTransform | null,
-    gunFreshAt: 0,
-    supportFreshAt: 0,
-    gesturesAt: 0,
-    lastHudSync: 0,
-  });
-
-  const droppedRef = useRef<DroppedMagazine>({
-    phase: 'gone',
-    travelled: 0,
-    speed: 0,
-    velocity: new THREE.Vector3(),
-    age: 0,
-  });
-
-  const casingsRef = useRef<EjectedCasing[]>(
-    Array.from({ length: MAX_CASINGS }, () => ({
-      active: false,
-      pos: new THREE.Vector3(),
-      vel: new THREE.Vector3(),
-      rot: new THREE.Euler(),
-      rotVel: new THREE.Vector3(),
-      age: 0,
-    }))
-  );
-
-  const tmp = useMemo(
-    () => ({
-      port: new THREE.Vector3(),
-      right: new THREE.Vector3(),
-      up: new THREE.Vector3(),
-      fwd: new THREE.Vector3(),
-      down: new THREE.Vector3(),
-      prev: new THREE.Vector3(),
-      gunPos: new THREE.Vector3(),
-      gunQuat: new THREE.Quaternion(),
-    }),
-    []
-  );
-
-  const spawnCasing = () => {
-    const slot = casingsRef.current.find((c) => !c.active) ?? casingsRef.current[0];
-    if (!pistolLocalRef.current) return;
-    tmp.port.set(0.068, 0.072, 0.018);
-    pistolLocalRef.current.localToWorld(tmp.port);
-    pistolLocalRef.current.getWorldQuaternion(tmp.gunQuat);
-    tmp.right.set(0, 0, 1).applyQuaternion(tmp.gunQuat);
-    tmp.up.set(0, 1, 0).applyQuaternion(tmp.gunQuat);
-    tmp.fwd.set(1, 0, 0).applyQuaternion(tmp.gunQuat);
-
-    slot.active = true;
-    slot.age = 0;
-    slot.pos.copy(tmp.port);
-    slot.vel
-      .copy(tmp.right)
-      .multiplyScalar(0.9)
-      .addScaledVector(tmp.up, 1.35)
-      .addScaledVector(tmp.fwd, -0.3);
-    slot.rot.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-    slot.rotVel.set(18, 12, 22);
-  };
-
-  const runEffect = (effect: PistolEffect) => {
-    const sim = simRef.current;
-    const v = visualRef.current;
-    switch (effect) {
-      case 'shot':
-        audioEngine.playFire();
-        audioEngine.playCasingBounce();
-        spawnCasing();
-        v.muzzleFlash = 1;
-        sim.slideCyclePulse = 1;
-        sim.recoilVel +=
-          AR_CONFIG.recoil.kick *
-          THREE.MathUtils.lerp(1, AR_CONFIG.support.recoilFactor, sim.support);
-        break;
-      case 'dryClick':
-        audioEngine.playHammerCock();
-        break;
-      case 'magDropped':
-        audioEngine.playMagEject();
-        Object.assign(droppedRef.current, { phase: 'guided', travelled: 0, speed: 0, age: 0 });
-        break;
-      case 'magSeated':
-        audioEngine.playMagSeat();
-        v.magDrop = 0.35;
-        break;
-      case 'liveRoundEjected':
-        audioEngine.playCasingBounce();
-        spawnCasing();
-        break;
-      case 'slideForward':
-        audioEngine.playSlideRack(false);
-        break;
-      case 'slideLocked':
-        audioEngine.playSlideLock();
-        break;
-    }
-  };
-
-  const dispatch = (event: PistolEvent, now: number) => {
-    const sim = simRef.current;
-    const result = pistolReducer(machineRef.current, event);
-    machineRef.current = result.state;
-    result.effects.forEach(runEffect);
-    if (result.effects.includes('shot')) sim.settleAt = now + AR_CONFIG.pistol.firingMs;
-    if (result.effects.includes('magSeated')) sim.settleAt = now + AR_CONFIG.pistol.seatingMs;
-    if (result.blocked && event.type !== 'SETTLE')
-      readoutRef.current.lastBlocked = `${event.type.toLowerCase().replace(/_/g, ' ')}: ${result.blocked}`;
-  };
-
-  const runCommand = (command: PistolCommand, now: number) => {
-    const sim = simRef.current;
-    switch (command) {
-      case 'triggerDown':
-        return dispatch({ type: 'TRIGGER_PULL', source: 'key' }, now);
-      case 'triggerUp':
-        return dispatch({ type: 'TRIGGER_RELEASE', source: 'key' }, now);
-      case 'magRelease':
-        return dispatch({ type: 'MAG_RELEASE' }, now);
-      case 'magInsert':
-        return dispatch(
-          { type: 'MAG_INSERT', rounds: AR_CONFIG.pistol.magazineCapacity },
-          now
-        );
-      case 'rack':
-        dispatch({ type: 'RACK_GRAB' }, now);
-        if (machineRef.current.mode === 'racking' && !gestures.racking) sim.keyRackAt = now;
-        return;
-      case 'toggleSupport':
-        sim.keySupport = !sim.keySupport;
-        return;
-      case 'toggleHolster':
-        sim.keyHolstered = !sim.keyHolstered;
-        return;
-    }
-  };
-
-  useFrame((state, delta) => {
-    const dt = Math.min(delta, 0.05);
-    const now = performance.now();
-    const gun = gunRef.current;
-    const sup = supportRef.current;
-    const v = visualRef.current;
-    const sim = simRef.current;
-    const dropped = droppedRef.current;
-    const root = rootRef.current;
-    const pistol = pistolLocalRef.current;
-    if (!root || !pistol) return;
-
-    if (machineRef.current.safetyOn !== safetyOn) dispatch({ type: 'SET_SAFETY', on: safetyOn }, now);
-
-    // A new object means a new detection
-    if (gun !== sim.lastGun) {
-      sim.lastGun = gun;
-      sim.gunFreshAt = gun.detected ? now : 0;
-    }
-    if (sup !== sim.lastSupport) {
-      sim.lastSupport = sup;
-      sim.supportFreshAt = sup.detected ? now : 0;
-    }
-    const handShown = gunAlphaRef.current > 0 && gun.points.length === 21;
-    const drawn = handShown && !sim.keyHolstered;
-
-    // Place the pistol first, so gestures are measured against where it is drawn
-    if (drawn) {
-      root.position.copy(gun.position);
-      if (!sim.wasVisible) sim.steadied.copy(gun.quaternion);
-      const steady = AR_CONFIG.support;
-      const tau = steady.steadyTau * sim.support;
-      sim.steadied.slerp(gun.quaternion, tau > 1e-3 ? 1 - Math.exp(-dt / tau) : 1);
-      const behind = sim.steadied.angleTo(gun.quaternion);
-      if (behind > steady.steadyMaxAngle)
-        sim.steadied.slerp(gun.quaternion, 1 - steady.steadyMaxAngle / behind);
-      root.quaternion.copy(sim.steadied);
-      root.scale.setScalar(gun.scale * calibration.baseScale);
-
-      const rc = AR_CONFIG.recoil;
-      sim.recoilVel += (-rc.stiffness * sim.recoilPos - rc.damping * sim.recoilVel) * dt;
-      sim.recoilPos += sim.recoilVel * dt;
-
-      // Fine-tuning is stored for a right hand; mirror it for a left
-      const side = gun.handedness === 'Right' ? 1 : -1;
-      pistol.position.set(
-        calibration.offset[0] - sim.recoilPos * rc.push,
-        calibration.offset[1],
-        calibration.offset[2] * side
-      );
-      pistol.rotation.set(
-        calibration.rotationOffset[0] * side,
-        calibration.rotationOffset[1] * side,
-        calibration.rotationOffset[2] + sim.recoilPos * rc.climb
-      );
-      root.updateMatrixWorld(true);
-    }
-    sim.wasVisible = drawn;
-    root.visible = drawn;
-
-    if (drawn && machineRef.current.mode === 'holstered') dispatch({ type: 'DRAW' }, now);
-    if (!drawn && machineRef.current.mode !== 'holstered') {
-      dispatch({ type: 'HOLSTER' }, now);
-      gestures.reset();
-      dispatch({ type: 'TRIGGER_RELEASE', source: 'hand' }, now);
-      sim.settleAt = Infinity;
-      sim.keyRackAt = null;
-      sim.slideCyclePulse = 0;
-    }
-
-    for (const command of commandsRef.current.splice(0)) runCommand(command, now);
-
-    if (now >= sim.settleAt) {
-      sim.settleAt = Infinity;
-      dispatch({ type: 'SETTLE' }, now);
-    }
-
-    // Keyboard rack plays the same three events as the gesture
-    if (sim.keyRackAt !== null) {
-      const t = now - sim.keyRackAt;
-      if (machineRef.current.mode !== 'racking') sim.keyRackAt = null;
-      else if (t >= AR_CONFIG.pistol.keyRackReleaseMs) {
-        sim.keyRackAt = null;
-        dispatch({ type: 'RACK_LET_GO' }, now);
-      } else if (t >= AR_CONFIG.pistol.keyRackBackMs && !machineRef.current.rackedBack) {
-        dispatch({ type: 'RACK_BACK' }, now);
-      }
-    }
-
-    // Gestures run once per new detection, or when tracking has just gone quiet
-    const stale = AR_CONFIG.gestures.staleMs;
-    const gunFresh = now - sim.gunFreshAt < stale;
-    const supportFresh = now - sim.supportFreshAt < stale;
-    const newest = Math.max(sim.gunFreshAt, sim.supportFreshAt);
-    if (drawn && (newest > sim.gesturesAt || (!gunFresh && !supportFresh))) {
-      const dtMs = Math.min(now - (sim.gesturesAt || now), 100);
-      sim.gesturesAt = now;
-      pistol.getWorldPosition(tmp.gunPos);
-      pistol.getWorldQuaternion(tmp.gunQuat);
-      const m = machineRef.current;
-      const events = gestures.update({
-        gun: gunFresh ? gun : null,
-        support: supportFresh && sup.points.length === 21 ? sup : null,
-        supportGone: now - sim.supportFreshAt > AR_CONFIG.tracking.holdMs,
-        pistolPosition: tmp.gunPos,
-        pistolQuaternion: tmp.gunQuat,
-        mode: m.mode,
-        slideLocked: m.slideLocked,
-        hasMagazine: m.magazine !== null,
-        supportScreenDrop:
-          sup.points.length === 21 ? -palmCentre(sup).project(state.camera).y : 0,
-        dtMs,
-      });
-      for (const e of events) dispatch(e, now);
-    }
-
-    const m = machineRef.current;
-    const supporting = drawn && (gestures.readout.supporting || sim.keySupport);
-    sim.support = THREE.MathUtils.lerp(
-      sim.support,
-      supporting ? 1 : 0,
-      1 - Math.exp(-dt / AR_CONFIG.support.easeTau)
-    );
-
-    // Moving parts
-    v.safetyOn = m.safetyOn;
-    v.hasMag = m.magazine !== null;
-    v.rounds = m.magazine ?? 0;
-    v.chambered = m.chambered;
-    v.magDrop = Math.max(0, v.magDrop - (dt * 1000 * 0.35) / AR_CONFIG.pistol.seatingMs);
-    v.muzzleFlash = Math.max(0, v.muzzleFlash - dt * 18);
-    v.triggerPull = THREE.MathUtils.lerp(
-      v.triggerPull,
-      m.triggerHeld.key
-        ? 1
-        : THREE.MathUtils.clamp(gestures.readout.trigger / AR_CONFIG.gestures.trigger.pull, 0, 1),
-      1 - Math.exp(-26 * dt)
-    );
-    sim.slideCyclePulse = Math.max(0, sim.slideCyclePulse - dt * 11);
-    if (m.mode === 'racking' && gestures.racking) {
-      v.slideOpen = gestures.slidePull;
-    } else {
-      const target =
-        m.slideLocked || m.mode === 'racking' ? 1 : sim.slideCyclePulse;
-      v.slideOpen = THREE.MathUtils.lerp(v.slideOpen, target, 1 - Math.exp(-26 * dt));
-    }
-
-    // Magazine in the other hand
-    if (heldMagRef.current) {
-      const show =
-        gestures.holdingMagazine && supportAlphaRef.current > 0 && sup.points.length === 21;
-      heldMagRef.current.visible = show;
-      if (show) {
-        heldMagRef.current.position
-          .copy(PISTOL_POINTS.heldMagazine)
-          .applyQuaternion(sup.quaternion)
-          .add(sup.position);
-        heldMagRef.current.quaternion.copy(sup.quaternion);
-        heldMagRef.current.scale.setScalar(calibration.baseScale);
-      }
-    }
-
-    // Released magazine: slides out of the well, then falls straight down
-    const magMesh = droppedMagRef.current;
-    if (magMesh) {
-      const cfg = AR_CONFIG.droppedMagazine;
-      if (dropped.phase !== 'gone') {
-        dropped.age += dt * 1000;
-        if (dropped.age > cfg.lifeMs || (dropped.phase === 'guided' && !drawn)) dropped.phase = 'gone';
-      }
-      if (dropped.phase === 'guided') {
-        pistol.getWorldQuaternion(tmp.gunQuat);
-        tmp.down.copy(PISTOL_POINTS.wellDown).applyQuaternion(tmp.gunQuat);
-        dropped.speed += Math.max(cfg.gravity * -tmp.down.y, cfg.minEject) * dt;
-        dropped.travelled += dropped.speed * dt;
-        tmp.prev.copy(PISTOL_POINTS.wellDown).multiplyScalar(dropped.travelled);
-        magMesh.position.copy(pistol.localToWorld(tmp.prev));
-        magMesh.quaternion.copy(tmp.gunQuat);
-        if (dropped.travelled >= cfg.guide) {
-          dropped.phase = 'falling';
-          dropped.velocity.copy(tmp.down).multiplyScalar(dropped.speed);
-        }
-      } else if (dropped.phase === 'falling') {
-        dropped.velocity.y -= cfg.gravity * dt;
-        magMesh.position.addScaledVector(dropped.velocity, dt);
-        magMesh.rotateZ(dt * 2.5);
-      }
-      magMesh.visible = dropped.phase !== 'gone';
-      magMesh.scale.setScalar(calibration.baseScale);
-    }
-
-    Object.assign(readoutRef.current, gestures.readout, { supporting });
-    if (now - sim.lastHudSync > 100) {
-      sim.lastHudSync = now;
-      onHudChange({
-        mode: m.mode,
-        rounds: m.magazine,
-        chambered: m.chambered,
-        slideLocked: m.slideLocked,
-        holdingMag: gestures.holdingMagazine,
-        safetyOn: m.safetyOn,
-        clutched: supporting,
-        gunHand: handShown,
-      });
-    }
-  });
-
-  return (
-    <>
-      <group ref={rootRef} visible={false}>
-        <group ref={pistolLocalRef}>
-          <RealisticPistol visualRef={visualRef} />
-        </group>
-      </group>
-
-      {/* New magazine carried by the other hand */}
-      <group ref={heldMagRef} visible={false}>
-        <PistolMagazine rounds={AR_CONFIG.pistol.magazineCapacity} />
-      </group>
-
-      {/* Released magazine */}
-      <group ref={droppedMagRef} visible={false}>
-        <PistolMagazine rounds={0} />
-      </group>
-
-      {/* Physical ejected brass casings */}
-      <EjectedCasingsPool casingsRef={casingsRef} />
-    </>
-  );
-}
-
 interface PistolARStageProps {
+  weapon: WeaponId;
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  pictureRef: React.RefObject<HTMLCanvasElement | null>;
+  pictureTimeRef: React.MutableRefObject<number>;
   mirror: boolean;
-  calibration: ARCalibration;
+  calibrations: WeaponCalibrations;
   occlusion: boolean;
   debug: boolean;
   renderFpsRef: React.MutableRefObject<number>;
   safetyOn: boolean;
-  commandsRef: React.MutableRefObject<PistolCommand[]>;
-  readoutRef: React.MutableRefObject<PistolReadout>;
+  commandsRef: React.MutableRefObject<WeaponCommand[]>;
+  readoutRefs: WeaponReadouts;
   gunRef: React.MutableRefObject<HandTransform>;
   supportRef: React.MutableRefObject<HandTransform>;
   gunAlphaRef: React.MutableRefObject<number>;
   supportAlphaRef: React.MutableRefObject<number>;
-  onHudChange: (hud: PistolHud) => void;
+  bodyLinkRef: React.RefObject<BodyLink>;
+  onHudChange: (hud: WeaponHud) => void;
 }
 
+/** Camera picture, lights and hands, shared by every weapon. Only `weapon` is drawn. */
 export function PistolARStage({
+  weapon,
   videoRef,
+  pictureRef,
+  pictureTimeRef,
   mirror,
-  calibration,
+  calibrations,
   occlusion,
   debug,
   renderFpsRef,
   safetyOn,
   commandsRef,
-  readoutRef,
-  gunRef,
-  supportRef,
+  readoutRefs,
+  gunRef: gunSourceRef,
+  supportRef: supportSourceRef,
   gunAlphaRef,
   supportAlphaRef,
+  bodyLinkRef,
   onHudChange,
 }: PistolARStageProps) {
+  const gunRef = useRef<HandTransform>(EMPTY_HAND());
+  const supportRef = useRef<HandTransform>(EMPTY_HAND());
+  const sources = useMemo(() => [gunSourceRef, supportSourceRef], [gunSourceRef, supportSourceRef]);
+  const views = useMemo(() => [gunRef, supportRef], []);
   const layerRef = useRef<HTMLDivElement>(null);
+  const [shotgunRef] = useState(() => ({ current: new ShotgunLoop() }));
+  const [impactRef] = useState(() => ({ current: new ShotImpact() }));
+  const bodyViewRef = useRef<Body | null>(null);
+  // A hand holding the forend keeps its fingers in front while tracking misses it for a moment
+  const [pumpAlphaRef] = useState(() => ({
+    get current() {
+      return shotgunRef.current.gestures.pumpHeld ? 1 : supportAlphaRef.current;
+    },
+  }));
+  const shakeRef = useRef<HTMLDivElement>(null);
+  const flashLightRef = useRef<HTMLDivElement>(null);
   // One mirror for video and 3D together, so left/right can never disagree between them
   const mirrorStyle = { transform: mirror ? 'scaleX(-1)' : undefined };
   return (
     <div className="absolute inset-0 overflow-hidden bg-black">
+     <div ref={shakeRef} className="absolute inset-0 will-change-transform">
       <video
         ref={videoRef}
         playsInline
@@ -622,6 +181,27 @@ export function PistolARStage({
         autoPlay
         className="absolute inset-0 h-full w-full object-cover"
         style={mirrorStyle}
+      />
+
+      {/* The analysed camera picture, drawn in step with the gun; the video above is the fallback */}
+      <canvas
+        ref={pictureRef}
+        data-camera
+        className="absolute inset-0 h-full w-full object-cover"
+        style={mirrorStyle}
+      />
+
+      {/* Muzzle light on the real hands and face: brightens the picture itself, most near the muzzle */}
+      <div
+        ref={flashLightRef}
+        className="pointer-events-none absolute inset-0 opacity-0"
+        style={{
+          ...mirrorStyle,
+          mixBlendMode: 'color-dodge',
+          willChange: 'opacity',
+          background:
+            'radial-gradient(circle at var(--x, 50%) var(--y, 50%), rgb(205 165 105) 0, rgb(150 104 56) 18vmax, rgb(84 54 28) 42vmax, rgb(34 20 10) 75vmax, rgb(14 8 4) 110vmax)',
+        }}
       />
 
       <div ref={layerRef} className="pointer-events-none absolute inset-0" style={mirrorStyle}>
@@ -637,13 +217,16 @@ export function PistolARStage({
             alpha: true,
             antialias: true,
             powerPreference: 'high-performance',
-            premultipliedAlpha: false,
+            // Matches what the blending writes; otherwise soft edges get a dark rim
+            premultipliedAlpha: true,
             toneMapping: THREE.ACESFilmicToneMapping,
             toneMappingExposure: 1.08,
           }}
           onCreated={({ gl }) => gl.setClearColor(0x000000, 0)}
         >
           <WebcamCamera videoRef={videoRef} />
+          <PredictHands sources={sources} views={views} pictureTimeRef={pictureTimeRef} />
+          <FollowBody linkRef={bodyLinkRef} viewRef={bodyViewRef} loopRef={shotgunRef} pictureTimeRef={pictureTimeRef} />
           <CanvasFade layerRef={layerRef} gunAlphaRef={gunAlphaRef} renderFpsRef={renderFpsRef} />
           <ambientLight intensity={0.7} color="#f5f7fa" />
           <hemisphereLight args={['#ffffff', '#6b7280', 1.0]} />
@@ -692,15 +275,65 @@ export function PistolARStage({
             />
           </Environment>
 
+          {/* Both stay mounted so each keeps its ammunition and switching never stutters */}
+          <PistolRig
+            active={weapon === 'pistol'}
+            gunRef={gunRef}
+            supportRef={supportRef}
+            gunAlphaRef={gunAlphaRef}
+            supportAlphaRef={supportAlphaRef}
+            calibration={calibrations.pistol}
+            safetyOn={safetyOn}
+            commandsRef={commandsRef}
+            readoutRef={readoutRefs.pistol}
+            onHudChange={onHudChange}
+          />
+          <ShotgunRig
+            active={weapon === 'shotgun'}
+            loopRef={shotgunRef}
+            impactRef={impactRef}
+            bodyRef={bodyViewRef}
+            gunRef={gunRef}
+            supportRef={supportRef}
+            gunAlphaRef={gunAlphaRef}
+            supportAlphaRef={supportAlphaRef}
+            calibration={calibrations.shotgun}
+            safetyOn={safetyOn}
+            commandsRef={commandsRef}
+            readoutRef={readoutRefs.shotgun}
+            onHudChange={onHudChange}
+          />
+
+          <ScreenImpact impactRef={impactRef} shakeRef={shakeRef} lightRef={flashLightRef} />
+
+          {/* After the rigs, so fingers wrap the gun where it is drawn this frame */}
           {occlusion && (
             <>
-              <HandOccluder handRef={gunRef} alphaRef={gunAlphaRef} wrapsGrip />
-              <HandOccluder handRef={supportRef} alphaRef={supportAlphaRef} wrapsGrip={false} />
+              <HandOccluder
+                handRef={gunRef}
+                alphaRef={gunAlphaRef}
+                wrap={weapon === 'pistol' ? wrapPointsAroundGrip : wrapTriggerHand}
+              />
+              <HandOccluder
+                handRef={supportRef}
+                alphaRef={pumpAlphaRef}
+                wrap={
+                  weapon === 'shotgun' ? (hand, radii) => wrapPumpHand(hand, radii, shotgunRef.current) : null
+                }
+              />
             </>
           )}
+          {occlusion && weapon === 'shotgun' && <BodyMask bodyRef={bodyViewRef} loopRef={shotgunRef} gunRef={gunRef} />}
           {debug && (
             <>
-              <DebugOverlay3D handRef={gunRef} alphaRef={gunAlphaRef} color="#22d3ee" showAxes />
+              {weapon === 'shotgun' && <ShotgunDebug loopRef={shotgunRef} bodyRef={bodyViewRef} />}
+              <DebugOverlay3D
+                handRef={gunRef}
+                alphaRef={gunAlphaRef}
+                color="#22d3ee"
+                showAxes
+                axesAt={weapon === 'shotgun' ? shotgunRef : undefined}
+              />
               <DebugOverlay3D
                 handRef={supportRef}
                 alphaRef={supportAlphaRef}
@@ -709,20 +342,9 @@ export function PistolARStage({
               />
             </>
           )}
-
-          <PistolSimRig
-            gunRef={gunRef}
-            supportRef={supportRef}
-            gunAlphaRef={gunAlphaRef}
-            supportAlphaRef={supportAlphaRef}
-            calibration={calibration}
-            safetyOn={safetyOn}
-            commandsRef={commandsRef}
-            readoutRef={readoutRef}
-            onHudChange={onHudChange}
-          />
         </Canvas>
       </div>
+     </div>
     </div>
   );
 }

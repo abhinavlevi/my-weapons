@@ -5,7 +5,6 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import type { HandTransform } from '@/types/ar';
 import { AR_CONFIG } from '@/config/arConfig';
-import { wrapPointsAroundGrip } from '@/lib/handTracking';
 
 /** Finger thickness at each landmark (m) */
 const RADII = [
@@ -35,12 +34,12 @@ const UP = new THREE.Vector3(0, 1, 0);
 export function HandOccluder({
   handRef,
   alphaRef,
-  wrapsGrip,
+  wrap,
 }: {
   handRef: React.MutableRefObject<HandTransform>;
   alphaRef: React.MutableRefObject<number>;
-  /** True for the hand holding the prop */
-  wrapsGrip: boolean;
+  /** Moves joints onto the surface of the prop this hand holds, if it holds one */
+  wrap: ((hand: HandTransform, radii: number[]) => THREE.Vector3[]) | null;
 }) {
   const groupRef = useRef<THREE.Group>(null);
   const jointsRef = useRef<THREE.InstancedMesh>(null);
@@ -84,7 +83,7 @@ export function HandOccluder({
     group.visible = alphaRef.current > 0 && hand.points.length === 21;
     if (!group.visible) return;
 
-    const pts = wrapsGrip ? wrapPointsAroundGrip(hand, RADII) : hand.points;
+    const pts = wrap ? wrap(hand, RADII) : hand.points;
 
     tmp.q.identity();
     pts.forEach((p, i) => {

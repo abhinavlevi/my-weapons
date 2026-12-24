@@ -26,7 +26,7 @@ export class OneEuroVector {
     this.x = null;
   }
 
-  filter(value: number[], dt: number): number[] {
+  filter(value: number[], dt: number, minCutoff = this.p.minCutoff): number[] {
     if (!this.x) {
       this.x = [...value];
       this.dx = value.map(() => 0);
@@ -39,7 +39,7 @@ export class OneEuroVector {
       this.dx[i] += ad * ((value[i] - this.x[i]) / step - this.dx[i]);
       speedSq += this.dx[i] * this.dx[i];
     }
-    const a = smoothing(this.p.minCutoff + this.p.beta * Math.sqrt(speedSq), step);
+    const a = smoothing(minCutoff + this.p.beta * Math.sqrt(speedSq), step);
     for (let i = 0; i < value.length; i++) this.x[i] += a * (value[i] - this.x[i]);
     return [...this.x];
   }
@@ -61,7 +61,7 @@ export class OneEuroQuaternion {
     this.omega.set(0, 0, 0);
   }
 
-  filter(value: THREE.Quaternion, dt: number): THREE.Quaternion {
+  filter(value: THREE.Quaternion, dt: number, minCutoff = this.p.minCutoff): THREE.Quaternion {
     if (!this.q) {
       this.q = value.clone();
       return value.clone();
@@ -73,7 +73,7 @@ export class OneEuroQuaternion {
     const angle = 2 * Math.atan2(s, d.w);
     const rate = s > 1e-9 ? angle / s / step : 0;
     this.omega.lerp(new THREE.Vector3(d.x * rate, d.y * rate, d.z * rate), smoothing(this.p.dCutoff, step));
-    this.q.slerp(value, smoothing(this.p.minCutoff + this.p.beta * this.omega.length(), step));
+    this.q.slerp(value, smoothing(minCutoff + this.p.beta * this.omega.length(), step));
     return this.q.clone();
   }
 }

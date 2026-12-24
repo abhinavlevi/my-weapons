@@ -11,6 +11,9 @@ import {
   TriggerDetector,
   type GestureInput,
 } from '@/lib/gestureEngine';
+import { BendNoise, gripCurlOf, indexAngles } from '@/lib/fingers';
+import { randomSource } from './synthetic';
+import { emptyTriggerReadout, TriggerHand } from '@/weapons/shared/trigger';
 import type { PistolEvent } from '@/lib/pistolMachine';
 
 const G = AR_CONFIG.gestures;
@@ -26,11 +29,16 @@ test('latch: hold time to switch on, hysteresis to switch off', () => {
   assert.equal(l.update(0.29, 60), false);
 });
 
-/** Feed curls through the same grip latch the engine uses; returns pulls seen. */
-function play(frames: [index: number, grip: number][], t = new TriggerDetector(), grip = new Latch(G.grip)) {
+/** Feed index bend (degrees) and grip curl through the same grip latch the engine uses. */
+function play(
+  frames: [bend: number, grip: number][],
+  t = new TriggerDetector(),
+  grip = new Latch(G.grip),
+  over: { visible?: boolean; moving?: boolean } = {}
+) {
   const out: string[] = [];
-  for (const [i, g] of frames) {
-    const e = t.update(i, g, grip.update(g, DT), DT);
+  for (const [bend, g] of frames) {
+    const e = t.update({ bend, gripCurl: g, gripClosed: grip.update(g, DT), visible: true, moving: false, ...over }, DT);
     if (e) out.push(e);
   }
   return out;
@@ -41,33 +49,90 @@ const ramp = (a: [number, number], b: [number, number], n: number) =>
     const t = (k + 1) / n;
     return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] as [number, number];
   });
+const BREAK = G.trigger.breakDeg;
 
-test('trigger: grip with straight index, then curl, fires once until released', () => {
+test('trigger: works from any resting position, once per pull', () => {
+  for (const rest of [15, 35, 60, 80]) {
+    const t = new TriggerDetector();
+    const grip = new Latch(G.grip);
+    const past = rest + BREAK * 1.2;
+    assert.deepEqual(play([...hold(rest, 1, 20), ...ramp([rest, 1], [past, 1], 6), ...hold(past, 1, 60)], t, grip), ['pull'], `rest ${rest}`);
+    // Wobble above the reset point is neither a release nor a new shot
+    assert.deepEqual(play([...hold(rest + BREAK * 0.7, 1, 5), ...hold(past, 1, 5)], t, grip), []);
+    assert.deepEqual(play([...hold(rest + 4, 1, 5), ...ramp([rest, 1], [past, 1], 5)], t, grip), ['release', 'pull']);
+  }
+});
+
+test('trigger: travel follows the finger and the shot comes exactly at the break point', () => {
   const t = new TriggerDetector();
   const grip = new Latch(G.grip);
-  assert.deepEqual(play([...hold(0.15, 1, 20), ...ramp([0.15, 1], [0.8, 1], 5), ...hold(0.8, 1, 60)], t, grip), ['pull']);
-  // Wobble between the thresholds is neither a release nor a new shot
-  assert.deepEqual(play([...hold(0.45, 1, 5), ...hold(0.7, 1, 5), ...hold(0.45, 1, 5)], t, grip), []);
-  assert.deepEqual(play([...hold(0.2, 1, 5), ...hold(0.7, 1, 5)], t, grip), ['release', 'pull']);
+  play(hold(30, 1, 20), t, grip);
+  let last = 0;
+  for (let bend = 32; bend < 80; bend += 3) {
+    const fired = play([[bend, 1]], t, grip).length > 0;
+    assert.ok(t.travel >= last);
+    assert.equal(fired, last < 1 && t.travel >= 1, `at ${bend}`);
+    last = t.travel;
+  }
+  assert.equal(last, 1);
+});
+
+test('trigger: a one-frame glitch does not fire', () => {
+  assert.deepEqual(play([...hold(25, 1, 20), [110, 1], ...hold(25, 1, 10)]), []);
+});
+
+test('trigger: a hand that keeps moving, or a hidden finger, never fires, and does not fire afterwards either', () => {
+  for (const over of [{ moving: true }, { visible: false }]) {
+    const t = new TriggerDetector();
+    const grip = new Latch(G.grip);
+    play(hold(25, 1, 20), t, grip);
+    assert.deepEqual(play([...ramp([25, 1], [90, 1], 8), ...hold(90, 1, 8)], t, grip, over), []);
+    assert.deepEqual(play(hold(90, 1, 20), t, grip), []);
+    assert.deepEqual(play([...hold(25, 1, 10), ...ramp([25, 1], [90, 1], 8)], t, grip), ['pull']);
+  }
+});
+
+test('trigger: a brief jerk delays the shot if the finger stays bent, and cancels it if not', () => {
+  for (const [after, want] of [[90, ['pull']], [25, []]] as const) {
+    const t = new TriggerDetector();
+    const grip = new Latch(G.grip);
+    play(hold(25, 1, 20), t, grip);
+    assert.deepEqual(play(hold(90, 1, 3), t, grip, { moving: true }), []);
+    assert.deepEqual(play(hold(after, 1, 10), t, grip), want);
+  }
 });
 
 test('making a fist never fires, at any speed, even with a lagging index finger', () => {
   for (const frames of [1, 2, 4, 8, 15, 30, 60]) {
     for (const lag of [0, 1, 2, 3, 4]) {
       const close = ramp([0, 0], [0, 1], frames).map(
-        (_, k, a) => [Math.max(0, (k + 1 - lag) / a.length), (k + 1) / a.length] as [number, number]
+        (_, k, a) => [20 + 140 * Math.max(0, (k + 1 - lag) / a.length), (k + 1) / a.length] as [number, number]
       );
-      assert.deepEqual(play([...hold(0.05, 0.05, 20), ...close, ...hold(1, 1, 60)]), [], `${frames}f lag ${lag}`);
+      assert.deepEqual(play([...hold(20, 0.05, 20), ...close, ...hold(160, 1, 60)]), [], `${frames}f lag ${lag}`);
     }
   }
 });
 
 test('squeezing the whole hand shut around a loose grip does not fire', () => {
-  assert.deepEqual(play([...hold(0.1, 0.55, 30), ...ramp([0.1, 0.55], [1, 1], 5), ...hold(1, 1, 30)]), []);
+  assert.deepEqual(play([...hold(25, 0.55, 30), ...ramp([25, 0.55], [160, 1], 5), ...hold(160, 1, 30)]), []);
+});
+
+test('curling only the other fingers does not fire', () => {
+  assert.deepEqual(play([...hold(25, 0.6, 30), ...ramp([25, 0.6], [32, 1], 20), ...hold(32, 1, 30), ...ramp([32, 1], [25, 0.6], 20)]), []);
 });
 
 test('opening the hand while holding the trigger releases it', () => {
-  assert.deepEqual(play([...hold(0.1, 1, 20), ...hold(0.8, 1, 5), ...hold(0.8, 0.1, 5)]), ['pull', 'release']);
+  assert.deepEqual(play([...hold(25, 1, 20), ...hold(90, 1, 5), ...hold(90, 0.1, 5)]), ['pull', 'release']);
+});
+
+test('index angles do not change when the whole hand moves, turns or comes closer', () => {
+  const hand = makeHand(GUN, 'Right', INDEX_STRAIGHT);
+  const base = indexAngles(hand.points, 1);
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.7, -1.1, 2));
+  const moved = hand.points.map((p) => p.clone().multiplyScalar(1.4).applyQuaternion(q).add(new THREE.Vector3(0.2, 0.1, -0.4)));
+  const after = indexAngles(moved, 1);
+  for (const k of ['knuckle', 'middle', 'end', 'bend'] as const) assert.ok(Math.abs(base[k] - after[k]) < 1e-6, k);
+  assert.ok(indexAngles(makeHand(GUN, 'Right').points, 1).bend - base.bend > 60);
 });
 
 test('magazine release: only raise, hold, press', () => {
@@ -105,13 +170,17 @@ function makeHand(
   quaternion = Q
 ): HandTransform {
   const s = side === 'Right' ? 1 : -1;
+  const points = FIST.map((p, i) => {
+    const [x, y, z] = over[i] ?? p;
+    return new THREE.Vector3(x, y, z * s).multiplyScalar(0.001).applyQuaternion(quaternion).add(position);
+  });
   return {
-    detected: true, confidence: 1, handedness: side, handednessConfidence: 1, scale: 1, gesture: 'none',
+    detected: true, confidence: 1, handedness: side, handednessConfidence: 1, foreshortened: false, capturedAt: 0,
+    velocity: new THREE.Vector3(), angularVelocity: new THREE.Vector3(), scale: 1, gesture: 'none',
     position, quaternion,
-    points: FIST.map((p, i) => {
-      const [x, y, z] = over[i] ?? p;
-      return new THREE.Vector3(x, y, z * s).multiplyScalar(0.001).applyQuaternion(quaternion).add(position);
-    }),
+    points,
+    index: { ...indexAngles(points, s), visibility: 1, noise: 0 },
+    gripCurl: gripCurlOf(points),
   };
 }
 
@@ -233,4 +302,83 @@ test('rack: a short tracking gap keeps hold, a long one lets go', () => {
   drive(e, { support: pinchHand(REAR) }, 3);
   assert.deepEqual(drive(e, { mode: 'racking', support: null, supportGone: false }, 5), []);
   assert.deepEqual(drive(e, { mode: 'racking', support: null, supportGone: true }, 5), ['RACK_LET_GO']);
+});
+
+test('trigger: a finger that hides itself for a moment while folding still fires, once, when seen again', () => {
+  const run = (gapFrames: number, from: number) => {
+    const t = new TriggerDetector();
+    const shots: string[] = [];
+    const step = (bend: number, visible = true) => {
+      const e = t.update({ bend, visible, gripCurl: 1, gripClosed: true, moving: false }, DT);
+      if (e === 'pull') shots.push(visible ? 'seen' : 'hidden');
+    };
+    for (let i = 0; i < 20; i++) step(20);
+    step(20 + from);
+    for (let i = 0; i < gapFrames; i++) step(20, false);
+    for (let i = 0; i < 6; i++) step(70);
+    return shots;
+  };
+  assert.deepEqual(run(2, 24), ['seen'], 'short gap in a pull under way');
+  assert.deepEqual(run(8, 24), [], 'long gap: start again');
+  assert.deepEqual(run(2, 5), [], 'hidden before the pull began: no guessing');
+});
+
+test('trigger: more jitter needs a longer pull, and a finger too jittery to read never fires', () => {
+  const shots = (noise: number, extra: number) => {
+    const t = new TriggerDetector();
+    let n = 0;
+    for (let i = 0; i < 40; i++) {
+      const bend = i < 20 ? 20 : 20 + extra * Math.min(1, (i - 20) / 4);
+      if (t.update({ bend, visible: true, gripCurl: 1, gripClosed: true, moving: false, noise }, DT) === 'pull') n++;
+    }
+    return n;
+  };
+  const { quiet, loud, extraBreakDeg } = AR_CONFIG.gestures.trigger.noise;
+  const { breakDeg } = AR_CONFIG.gestures.trigger;
+  assert.equal(shots(quiet, breakDeg + 1), 1);
+  assert.equal(shots(loud, breakDeg + 1), 0);
+  assert.equal(shots(loud, breakDeg + extraBreakDeg + 1), 1);
+});
+
+test('bend jitter: measures jitter, not a smooth pull', () => {
+  const { gauss } = randomSource(3);
+  const measure = (bend: (i: number) => number) => {
+    const n = new BendNoise();
+    const values = Array.from({ length: 300 }, (_, i) => n.update(bend(i), 33));
+    const later = values.slice(60);
+    return { average: later.reduce((a, b) => a + b, 0) / later.length, peak: Math.max(...values) };
+  };
+  const still = measure(() => 20 + 4 * gauss()).average;
+  assert.ok(still > 3 && still < 5, `4 degrees measured as ${still.toFixed(1)}`);
+  const pull = measure((i) => 20 + 45 * Math.min(1, Math.max(0, (i - 60) / 5))).peak;
+  assert.ok(pull < AR_CONFIG.gestures.trigger.noise.quiet, `a clean pull read as ${pull.toFixed(1)}`);
+});
+
+test('trigger hand: a far finger that is too unclear never fires and asks to move closer; near, it does not', () => {
+  const play = (z: number, noise: number, visibility: number) => {
+    const hand = new TriggerHand();
+    const readout = emptyTriggerReadout();
+    let shots = 0;
+    let first = Infinity;
+    for (let i = 0; i < 60; i++) {
+      const gun = {
+        position: new THREE.Vector3(0, 0, -z),
+        velocity: new THREE.Vector3(),
+        angularVelocity: new THREE.Vector3(),
+        gripCurl: 1,
+        index: { knuckle: 0, middle: 0, end: 0, bend: i % 30 < 20 ? 20 : 80, visibility, noise },
+      } as unknown as HandTransform;
+      if (hand.update(gun, readout, DT) === 'pull') shots++;
+      if (readout.moveCloser) first = Math.min(first, i * DT);
+    }
+    return { shots, first, advice: readout.moveCloser };
+  };
+  const { loud } = G.trigger.noise;
+  assert.equal(play(2.5, 0, 1).shots, 2, 'far but clear');
+  for (const [noise, visibility] of [[loud, 1], [0, 0.1]]) {
+    const far = play(2.5, noise, visibility);
+    assert.equal(far.shots, 0);
+    assert.ok(far.advice && far.first >= G.indexVisible.adviseAfterMs - DT, `after ${far.first} ms`);
+  }
+  assert.deepEqual([play(0.5, 0, 0.1).shots, play(0.5, 0, 0.1).advice], [0, false], 'near: simply hidden');
 });
