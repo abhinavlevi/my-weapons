@@ -5,20 +5,24 @@ import {
   Activity,
   FlipHorizontal2,
   Hand,
+  HelpCircle,
   Lock,
-  Repeat,
   Settings,
+  Share2,
   Shield,
   Sliders,
   Unlock,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { DEFAULT_CALIBRATION, loadCalibration, saveCalibration } from '@/data/arCalibration';
+import {
+  DEFAULT_CALIBRATION,
+  loadCalibration,
+  saveCalibration,
+} from '@/data/arCalibration';
 import { AudioSettings } from '@/types/firearm';
 import type { ARCalibration } from '@/types/ar';
 import {
-  otherWeapon,
   type WeaponCalibrations,
   type WeaponCommand,
   type WeaponHud,
@@ -35,6 +39,10 @@ import { PistolARStage } from './ar/PistolARStage';
 import { WelcomeOverlay } from './ar/WelcomeOverlay';
 import { DiagnosticsPanel } from './ar/DiagnosticsPanel';
 import { CalibrationPopover } from './ar/CalibrationPopover';
+import { SharePopover } from './ar/SharePopover';
+import { HelpPopover } from './ar/HelpPopover';
+
+const WEAPON_LIST: WeaponId[] = ['pistol', 'shotgun'];
 
 export function FirelabApp() {
   const [audio, setAudio] = useState<AudioSettings>({
@@ -51,7 +59,10 @@ export function FirelabApp() {
   });
   useEffect(
     () =>
-      setCalibrations({ pistol: loadCalibration('pistol'), shotgun: loadCalibration('shotgun') }),
+      setCalibrations({
+        pistol: loadCalibration('pistol'),
+        shotgun: loadCalibration('shotgun'),
+      }),
     []
   );
 
@@ -66,7 +77,9 @@ export function FirelabApp() {
   );
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const renderFpsRef = useRef(0);
-  const [panel, setPanel] = useState<'settings' | 'calibration' | null>(null);
+  const [panel, setPanel] = useState<
+    'settings' | 'calibration' | 'share' | 'help' | null
+  >(null);
   const [uiVisible, setUiVisible] = useState(true);
 
   const [hud, setHud] = useState<WeaponHud>({
@@ -102,7 +115,6 @@ export function FirelabApp() {
     (next: WeaponId) => {
       if (next === weapon) return;
       audioEngine.playUiSelect();
-      // Keys already queued were meant for the weapon being put away
       commandsRef.current = [];
       setWeapon(next);
     },
@@ -117,37 +129,48 @@ export function FirelabApp() {
   const handleHudChange = useCallback((next: WeaponHud) => {
     setHud((prev) => {
       const before = prev as unknown as Record<string, unknown>;
-      return Object.entries(next).every(([k, v]) => before[k] === v) ? prev : next;
+      return Object.entries(next).every(([k, v]) => before[k] === v)
+        ? prev
+        : next;
     });
   }, []);
 
-  // 1 / 2 = weapon, S = safety, L = hand lock, D = debug, plus a stand-in for every gesture (each weapon's keys)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Leave browser shortcuts such as Cmd+R, and form controls, alone
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement
+      )
+        return;
       const k = e.key.toLowerCase();
       if (k === ' ') e.preventDefault();
       if (e.repeat) return;
-      // Browsers stay silent until a key or click
       audioEngine.unlock();
       const command = WEAPONS[weapon].keys[k];
       if (command) commandsRef.current.push(command);
       else if (k === '1') switchTo('pistol');
       else if (k === '2') switchTo('shotgun');
       else if (k === 's') toggleSafety();
+      else if (k === 'h') setPanel((p) => (p === 'help' ? null : 'help'));
       else if (k === 'l') {
         audioEngine.playUiClick();
         hands.setHandLocked((v) => !v);
       } else if (k === 'd') {
         setShowDiagnostics((v) => !v);
+      } else if (k === 'escape') {
+        setPanel(null);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key !== ' ') return;
-      // Also stops Space from pressing a focused button
-      if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement))
+      if (
+        !(
+          e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLSelectElement
+        )
+      )
         e.preventDefault();
       commandsRef.current.push('triggerUp');
     };
@@ -167,7 +190,7 @@ export function FirelabApp() {
     audioEngine.unlock();
     setUiVisible(true);
     if (hideTimer.current) clearTimeout(hideTimer.current);
-    hideTimer.current = setTimeout(() => setUiVisible(false), 3000);
+    hideTimer.current = setTimeout(() => setUiVisible(false), 3200);
   }, []);
   useEffect(() => {
     wake();
@@ -182,7 +205,7 @@ export function FirelabApp() {
   const statusText = weaponStatus(hud);
 
   return (
-    <div
+    <main
       className={`relative h-dvh w-screen overflow-hidden bg-black text-zinc-100 ${
         showUi ? '' : 'cursor-none'
       }`}
@@ -221,41 +244,48 @@ export function FirelabApp() {
       )}
 
       {!granted && !failed && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black">
-          <div className="flex items-center gap-2 text-xs text-zinc-400">
-            <span className="h-2 w-2 animate-ping rounded-full bg-orange-500" />
-            Allow camera access to begin
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[#0b0d10]">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-orange-500/30 bg-orange-500/10">
+            <span className="h-2.5 w-2.5 animate-ping rounded-full bg-orange-500" />
           </div>
+          <p className="text-xs font-medium tracking-wide text-zinc-300">
+            Allow camera access to enter FIRELAB AR
+          </p>
+          <p className="text-[11px] text-zinc-500">
+            100% local in-browser tracking · nothing is recorded
+          </p>
         </div>
       )}
 
       {granted && (!hands.modelReady || !hud.gunHand) && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-8 z-10 flex justify-center">
-          <div className="flex items-center gap-2 rounded-full bg-black/50 px-4 py-2 text-xs text-zinc-200 backdrop-blur-md">
+        <div className="pointer-events-none absolute inset-x-0 bottom-20 z-10 flex justify-center px-4">
+          <div className="flex items-center gap-2.5 rounded-full border border-white/10 bg-zinc-950/70 px-4 py-2 text-xs text-zinc-200 shadow-2xl backdrop-blur-xl">
             <Hand className="h-3.5 w-3.5 text-orange-400" />
-            {hands.errorMessage
-              ? hands.errorMessage
-              : !hands.modelReady
-                ? 'Loading hand tracking…'
-                : hands.handLocked
-                  ? `Raise your ${hands.gunHandPref.toLowerCase()} hand (locked), or move closer`
-                  : 'Raise your hand in front of the camera, or move closer'}
+            <span>
+              {hands.errorMessage
+                ? hands.errorMessage
+                : !hands.modelReady
+                  ? 'Initializing hand tracking…'
+                  : hands.handLocked
+                    ? `Raise your ${hands.gunHandPref.toLowerCase()} hand in view`
+                    : 'Raise your hand in front of the camera'}
+            </span>
           </div>
         </div>
       )}
 
       {granted && hud.gunHand && hud.moveCloser && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-8 z-10 flex justify-center">
-          <div className="flex items-center gap-2 rounded-full bg-orange-500/80 px-5 py-2.5 text-base font-semibold text-black backdrop-blur-md">
-            <Hand className="h-5 w-5" />
-            Move closer · trigger finger not clear
+        <div className="pointer-events-none absolute inset-x-0 bottom-20 z-10 flex justify-center px-4">
+          <div className="flex items-center gap-2 rounded-full border border-orange-400/50 bg-orange-500/85 px-5 py-2 text-sm font-semibold text-zinc-950 shadow-xl backdrop-blur-md">
+            <Hand className="h-4 w-4" />
+            <span>Move slightly closer · trigger finger not clear</span>
           </div>
         </div>
       )}
 
-      {/* Outside the auto-hiding HUD: both hands are busy while testing */}
+      {/* Diagnostics Panel (stays visible even when HUD fades) */}
       {showDiagnostics && (
-        <div className="absolute left-4 top-14 z-20">
+        <div className="absolute left-4 top-16 z-20">
           <DiagnosticsPanel
             diagnostics={hands.diagnostics}
             hud={hud}
@@ -275,50 +305,40 @@ export function FirelabApp() {
         </div>
       )}
 
-      {/* Minimal Auto-Hiding HUD */}
+      {/* Auto-Hiding Spatial HUD */}
       <div
-        className={`transition-opacity duration-400 ${
+        className={`transition-opacity duration-300 ${
           showUi ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
       >
-        <div className="absolute left-4 top-4 z-20 flex flex-col gap-1.5">
-          <div className="flex items-center gap-2.5 rounded-full bg-black/50 px-3 py-1 backdrop-blur-md">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                safetyOn
-                  ? 'bg-red-500'
-                  : hud.gunHand
-                    ? 'bg-emerald-400'
-                    : 'bg-orange-400'
-              }`}
-            />
-            <span className="text-[11px] font-semibold tracking-[0.16em]">
-              {WEAPONS[weapon].name}
+        {/* Top-Left Brand + Live Weapon Readout */}
+        <div className="absolute left-4 top-4 z-20 flex items-center gap-2.5 rounded-full border border-white/10 bg-zinc-950/65 px-3.5 py-1.5 shadow-xl backdrop-blur-xl">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              safetyOn
+                ? 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.8)]'
+                : hud.gunHand
+                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]'
+                  : 'bg-orange-400'
+            }`}
+          />
+          <span className="text-[11px] font-semibold tracking-[0.18em] text-zinc-100">
+            {WEAPONS[weapon].name}
+          </span>
+          <span className="h-3.5 w-px bg-white/15" />
+          <span className="font-mono text-[11px] font-medium text-zinc-200">
+            {statusText}
+          </span>
+          {hud.clutched && (
+            <span className="rounded-full bg-orange-500/20 px-2 py-0.5 font-mono text-[9px] font-semibold text-orange-300 ring-1 ring-orange-500/40">
+              2H
             </span>
-            <span className="font-mono text-[10px] text-zinc-300">
-              {statusText}
-            </span>
-            {hud.clutched && (
-              <span className="rounded bg-orange-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-orange-300">
-                TWO-HAND
-              </span>
-            )}
-          </div>
+          )}
         </div>
 
+        {/* Top-Right Controls Cluster */}
         <div className="absolute right-4 top-4 z-20 flex items-center gap-1.5">
-          {/* Weapon switch */}
-          <button
-            type="button"
-            onClick={() => switchTo(otherWeapon(weapon))}
-            title="Switch weapon (1: pistol, 2: shotgun)"
-            className="flex items-center gap-1.5 rounded-full bg-black/50 px-3 py-1.5 text-[11px] font-medium text-zinc-300 backdrop-blur-md transition-colors hover:bg-black/75"
-          >
-            <Repeat className="h-3 w-3" />
-            <span>{WEAPONS[otherWeapon(weapon)].short}</span>
-          </button>
-
-          {/* Hand Lock Toggle */}
+          {/* Hand Lock */}
           <button
             type="button"
             onClick={() => {
@@ -326,10 +346,10 @@ export function FirelabApp() {
               hands.setHandLocked((v) => !v);
             }}
             title="Lock weapon strictly to chosen hand (L)"
-            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium backdrop-blur-md transition-colors ${
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium shadow-lg backdrop-blur-xl transition-all ${
               hands.handLocked
-                ? 'bg-orange-500/25 text-orange-300 ring-1 ring-orange-500/50'
-                : 'bg-black/50 text-zinc-300 hover:bg-black/75'
+                ? 'border-orange-500/50 bg-orange-500/20 text-orange-200'
+                : 'border-white/10 bg-zinc-950/65 text-zinc-300 hover:bg-zinc-900/80'
             }`}
           >
             {hands.handLocked ? (
@@ -337,39 +357,104 @@ export function FirelabApp() {
             ) : (
               <Unlock className="h-3 w-3" />
             )}
-            <span>
-              {hands.handLocked ? `Locked · ${hands.gunHandPref[0]}` : 'Free'}
+            <span className="hidden sm:inline">
+              {hands.handLocked ? `Lock · ${hands.gunHandPref[0]}` : 'Free'}
             </span>
           </button>
 
-          {/* Tang Safety Toggle */}
+          {/* Tang Safety */}
           <button
             type="button"
             onClick={toggleSafety}
-            title="Toggle Tang Safety (S)"
-            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium backdrop-blur-md transition-colors ${
+            title="Toggle Safety (S)"
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium shadow-lg backdrop-blur-xl transition-all ${
               safetyOn
-                ? 'bg-red-500/25 text-red-300 ring-1 ring-red-500/50'
-                : 'bg-black/50 text-zinc-300 hover:bg-black/75'
+                ? 'border-red-500/50 bg-red-500/25 text-red-200'
+                : 'border-white/10 bg-zinc-950/65 text-zinc-300 hover:bg-zinc-900/80'
             }`}
           >
             <Shield className="h-3 w-3" />
             <span>{safetyOn ? 'SAFE' : 'FIRE'}</span>
           </button>
 
+          {/* Help / Gesture Guide */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="Controls guide"
+              title="Controls & Gestures (H)"
+              onClick={() => {
+                audioEngine.playUiClick();
+                setPanel((p) => (p === 'help' ? null : 'help'));
+              }}
+              className={`flex h-8 w-8 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-all ${
+                panel === 'help'
+                  ? 'border-orange-500/50 bg-orange-500/20 text-orange-300'
+                  : 'border-white/10 bg-zinc-950/65 text-zinc-200 hover:bg-zinc-900/80'
+              }`}
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+            </button>
+            {panel === 'help' && (
+              <div className="absolute right-0 top-10">
+                <HelpPopover
+                  weapon={weapon}
+                  helpText={WEAPONS[weapon].help}
+                  onClose={() => setPanel(null)}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Share */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="Share FIRELAB AR"
+              title="Share FIRELAB AR"
+              onClick={() => {
+                audioEngine.playUiClick();
+                setPanel((p) => (p === 'share' ? null : 'share'));
+              }}
+              className={`flex h-8 w-8 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-all ${
+                panel === 'share'
+                  ? 'border-orange-500/50 bg-orange-500/20 text-orange-300'
+                  : 'border-white/10 bg-zinc-950/65 text-zinc-200 hover:bg-zinc-900/80'
+              }`}
+            >
+              <Share2 className="h-3.5 w-3.5" />
+            </button>
+            {panel === 'share' && (
+              <div className="absolute right-0 top-10">
+                <SharePopover
+                  weaponName={WEAPONS[weapon].model}
+                  onClose={() => setPanel(null)}
+                />
+              </div>
+            )}
+          </div>
+
           {/* Settings */}
           <div className="relative">
             <button
               type="button"
               aria-label="Settings"
-              onClick={() => setPanel((p) => (p ? null : 'settings'))}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 backdrop-blur-md hover:bg-black/75"
+              title="Settings"
+              onClick={() => {
+                audioEngine.playUiClick();
+                setPanel((p) => (p === 'settings' ? null : 'settings'));
+              }}
+              className={`flex h-8 w-8 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-all ${
+                panel === 'settings' || panel === 'calibration'
+                  ? 'border-orange-500/50 bg-orange-500/20 text-orange-300'
+                  : 'border-white/10 bg-zinc-950/65 text-zinc-200 hover:bg-zinc-900/80'
+              }`}
             >
               <Settings className="h-3.5 w-3.5" />
             </button>
 
             {panel === 'settings' && (
-              <div className="absolute right-0 top-10 w-64 space-y-1 rounded-xl border border-zinc-800 bg-zinc-950/90 p-2 text-xs shadow-2xl backdrop-blur-md">
+              <div className="absolute right-0 top-10 w-64 space-y-1 rounded-2xl border border-zinc-800/90 bg-zinc-950/92 p-2.5 text-xs shadow-2xl backdrop-blur-xl">
                 <button
                   type="button"
                   onClick={() =>
@@ -377,7 +462,7 @@ export function FirelabApp() {
                       hands.gunHandPref === 'Right' ? 'Left' : 'Right'
                     )
                   }
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 hover:bg-zinc-900"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-zinc-900"
                 >
                   <span className="flex items-center gap-2">
                     <Hand className="h-3.5 w-3.5 text-orange-400" />
@@ -390,7 +475,7 @@ export function FirelabApp() {
                 <button
                   type="button"
                   onClick={() => hands.setMirror(!hands.mirror)}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 hover:bg-zinc-900"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-zinc-900"
                 >
                   <span className="flex items-center gap-2">
                     <FlipHorizontal2 className="h-3.5 w-3.5 text-orange-400" />
@@ -403,7 +488,7 @@ export function FirelabApp() {
                 <button
                   type="button"
                   onClick={() => setOcclusion((v) => !v)}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 hover:bg-zinc-900"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-zinc-900"
                 >
                   <span className="flex items-center gap-2">
                     <Hand className="h-3.5 w-3.5 text-orange-400" />
@@ -418,7 +503,7 @@ export function FirelabApp() {
                   onClick={() =>
                     setAudio((a) => ({ ...a, enabled: !a.enabled }))
                   }
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 hover:bg-zinc-900"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-zinc-900"
                 >
                   <span className="flex items-center gap-2">
                     {audio.enabled ? (
@@ -435,7 +520,7 @@ export function FirelabApp() {
                 <button
                   type="button"
                   onClick={() => setShowDiagnostics((v) => !v)}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 hover:bg-zinc-900"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-zinc-900"
                 >
                   <span className="flex items-center gap-2">
                     <Activity className="h-3.5 w-3.5 text-orange-400" />
@@ -448,7 +533,7 @@ export function FirelabApp() {
                 <button
                   type="button"
                   onClick={() => setPanel('calibration')}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 hover:bg-zinc-900"
+                  className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 hover:bg-zinc-900"
                 >
                   <span className="flex items-center gap-2">
                     <Sliders className="h-3.5 w-3.5 text-orange-400" />
@@ -461,7 +546,7 @@ export function FirelabApp() {
                     aria-label="Camera"
                     value={hands.selectedDeviceId}
                     onChange={(e) => startCamera(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-[11px]"
+                    className="mt-1 w-full rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px]"
                   >
                     {hands.devices.map((d, i) => (
                       <option key={d.deviceId} value={d.deviceId}>
@@ -470,9 +555,6 @@ export function FirelabApp() {
                     ))}
                   </select>
                 )}
-                <div className="border-t border-zinc-800/80 px-2.5 pt-2 text-[10px] leading-relaxed text-zinc-500">
-                  1 / 2: Weapon · S: Safety · L: Hand lock · D: Debug · {WEAPONS[weapon].help}
-                </div>
               </div>
             )}
 
@@ -482,16 +564,41 @@ export function FirelabApp() {
                   modelName={WEAPONS[weapon].model}
                   calibration={calibrations[weapon]}
                   onChange={updateCalibration}
-                  onReset={() =>
-                    updateCalibration({ ...DEFAULT_CALIBRATION })
-                  }
+                  onReset={() => updateCalibration({ ...DEFAULT_CALIBRATION })}
                   onClose={() => setPanel(null)}
                 />
               </div>
             )}
           </div>
         </div>
+
+        {/* Bottom-Center Segmented Weapon Switcher Dock */}
+        <nav
+          aria-label="Weapon selector"
+          className="absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/10 bg-zinc-950/65 p-1 shadow-2xl backdrop-blur-xl"
+        >
+          {WEAPON_LIST.map((id, idx) => {
+            const active = weapon === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => switchTo(id)}
+                className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11px] font-medium transition-all ${
+                  active
+                    ? 'bg-orange-500 font-semibold text-zinc-950 shadow-md shadow-orange-500/25'
+                    : 'text-zinc-300 hover:bg-white/10 hover:text-zinc-100'
+                }`}
+              >
+                <span className="font-mono text-[10px] opacity-65">
+                  0{idx + 1}
+                </span>
+                <span>{WEAPONS[id].short}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
-    </div>
+    </main>
   );
 }

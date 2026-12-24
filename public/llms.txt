@@ -1,0 +1,22 @@
+# FIRELAB AR — Real-Time 3D Hand-Tracking Webcam Simulator
+
+> FIRELAB AR is a free, browser-based augmented reality experience that attaches life-size, physically rendered 3D virtual firearms directly to your real hands using your webcam, MediaPipe Hand Landmarker, and WebGL (Three.js / React Three Fiber).
+
+## Key Capabilities
+- **100% Local In-Browser Processing**: All computer vision and hand tracking runs locally on the user's device via WebAssembly and WebGL. No camera footage is ever recorded, saved, or uploaded.
+- **21-Point Real-Time Hand & Wrist Tracking**: Tracks wrist position, palm center, knuckles, thumb, and finger joints at 30–60 FPS with adaptive smoothing and dual-side finger/palm depth occlusion.
+- **Interactive 3D Models**:
+  - **Glock 17 Gen 5 (9×19mm)**: Life-size semi-automatic pistol with index-finger trigger pull, reciprocating slide, 2-hand slide rack, 2-hand magazine pull & reload, 2-hand grip clutch, tang safety, brass casing ejection, and synthesized acoustic audio.
+  - **Mossberg 590 (12-Gauge)**: Pump-action shotgun with 2-hand fore-end pump cycling, shell chambering, body-mask occlusion, and realistic pump mechanics.
+- **Controls & Accessibility**:
+  - Hand gestures drive aiming, trigger squeeze, 2-hand clutching, slide racking, pump cycling, and reloading.
+  - Full keyboard fallbacks (`1` / `2` to switch weapons, `Space` trigger, `S` safety, `L` hand lock, `H` help guide, `D` debug diagnostics).
+
+## Technology Stack
+- Next.js (App Router), React, TypeScript, Tailwind CSS
+- Three.js, React Three Fiber, Drei
+- MediaPipe Tasks Vision (`HandLandmarker`)
+- Web Audio API procedural sound synthesizer
+
+## Links
+- Repository: https://github.com/abhinavlevi/my-weapons
