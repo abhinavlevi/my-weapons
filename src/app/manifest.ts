@@ -2,16 +2,16 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'FIRELAB AR — Real-Time 3D Hand-Tracking Firearm Simulator',
-    short_name: 'FIRELAB AR',
+    name: 'GRIPFIRE — Free Webcam AR Gun Game & 3D Hand-Tracking Action Play',
+    short_name: 'GRIPFIRE',
     description:
-      'Interactive browser-based augmented reality simulator using real-time webcam hand tracking and WebGL 3D models.',
+      'Play GRIPFIRE free in your browser — real-time webcam AR gun game and 3D hand-tracking action simulator with 2-hand reload, slide rack, and shotgun pump mechanics.',
     start_url: '/',
     display: 'standalone',
     orientation: 'landscape',
-    background_color: '#0e1013',
-    theme_color: '#0e1013',
-    categories: ['entertainment', 'simulation', 'utilities'],
+    background_color: '#0b0d10',
+    theme_color: '#0b0d10',
+    categories: ['games', 'entertainment', 'simulation'],
     icons: [
       {
         src: '/icon.svg',

@@ -1,22 +1,18 @@
-# FIRELAB AR — Real-Time 3D Hand-Tracking Webcam Simulator
+# GRIPFIRE — Free Webcam AR Gun Game & 3D Hand-Tracking Action Play
 
-> FIRELAB AR is a free, browser-based augmented reality experience that attaches life-size, physically rendered 3D virtual firearms directly to your real hands using your webcam, MediaPipe Hand Landmarker, and WebGL (Three.js / React Three Fiber).
+> GRIPFIRE is a free, instant-play browser augmented reality (WebAR) gun game and 3D hand-tracking action simulator. Using only your webcam, GRIPFIRE tracks your hands in real time and attaches life-size, interactive 3D weapons directly to your grip — no downloads, no VR headset, and 100% local in-browser processing.
 
-## Key Capabilities
-- **100% Local In-Browser Processing**: All computer vision and hand tracking runs locally on the user's device via WebAssembly and WebGL. No camera footage is ever recorded, saved, or uploaded.
-- **21-Point Real-Time Hand & Wrist Tracking**: Tracks wrist position, palm center, knuckles, thumb, and finger joints at 30–60 FPS with adaptive smoothing and dual-side finger/palm depth occlusion.
-- **Interactive 3D Models**:
-  - **Glock 17 Gen 5 (9×19mm)**: Life-size semi-automatic pistol with index-finger trigger pull, reciprocating slide, 2-hand slide rack, 2-hand magazine pull & reload, 2-hand grip clutch, tang safety, brass casing ejection, and synthesized acoustic audio.
-  - **Mossberg 590 (12-Gauge)**: Pump-action shotgun with 2-hand fore-end pump cycling, shell chambering, body-mask occlusion, and realistic pump mechanics.
-- **Controls & Accessibility**:
-  - Hand gestures drive aiming, trigger squeeze, 2-hand clutching, slide racking, pump cycling, and reloading.
-  - Full keyboard fallbacks (`1` / `2` to switch weapons, `Space` trigger, `S` safety, `L` hand lock, `H` help guide, `D` debug diagnostics).
+## What Makes GRIPFIRE Unique
+- **Real-Time Webcam Hand Tracking (60 FPS)**: Powered by MediaPipe Hand Landmarker (21-point 3D hand skeleton) and Three.js / React Three Fiber WebGL.
+- **True Two-Handed Action Mechanics**:
+  - **Glock 17 Gen 5 (9×19mm Pistol)**: Squeeze your index finger to fire, clutch with both hands to cut recoil, grab and pull the top slide with your second hand to rack and chamber rounds, or pull and seat 17-round magazines.
+  - **Mossberg 590 (12-Gauge Pump Shotgun)**: Two-hand fore-end pump cycling, shell chambering, body-mask occlusion, and recoil physics.
+- **Natural Hand & Finger Occlusion**: Your real fingers, thumb, and hand wrap visually in front of the grip so the 3D weapon looks physically held.
+- **100% Private & Local**: Zero video frames are ever recorded, saved, or uploaded to any server.
 
-## Technology Stack
-- Next.js (App Router), React, TypeScript, Tailwind CSS
-- Three.js, React Three Fiber, Drei
-- MediaPipe Tasks Vision (`HandLandmarker`)
-- Web Audio API procedural sound synthesizer
+## Who It's For
+Players searching for free webcam AR games, browser hand-tracking games, online 3D gun simulators, camera-based action play, or interactive WebAR demos without installing apps or owning a VR headset.
 
-## Links
-- Repository: https://github.com/abhinavlevi/my-weapons
+## Full Documentation
+- Extended guide: /llms-full.txt
+- Source repository: https://github.com/abhinavlevi/my-weapons

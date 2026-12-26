@@ -16,7 +16,7 @@ export function SharePopover({ weaponName, onClose }: SharePopoverProps) {
     typeof window !== 'undefined'
       ? window.location.href
       : 'https://my-weapons.vercel.app';
-  const shareText = `Trying out ${weaponName} in real-time webcam hand-tracking AR on FIRELAB — 100% local in the browser!`;
+  const shareText = `Playing ${weaponName} in real-time webcam hand-tracking AR on GRIPFIRE — no download, 100% in browser!`;
 
   const handleCopy = async () => {
     audioEngine.playUiClick();
@@ -34,7 +34,7 @@ export function SharePopover({ weaponName, onClose }: SharePopoverProps) {
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({
-          title: 'FIRELAB AR — Real-Time 3D Hand-Tracking Simulator',
+          title: 'GRIPFIRE — Free Webcam AR Gun Game & 3D Hand-Tracking Action Play',
           text: shareText,
           url: shareUrl,
         });
@@ -74,7 +74,7 @@ export function SharePopover({ weaponName, onClose }: SharePopoverProps) {
     <div className="w-64 rounded-2xl border border-zinc-800/90 bg-zinc-950/92 p-3 text-xs text-zinc-200 shadow-2xl backdrop-blur-xl">
       <div className="mb-2.5 flex items-center justify-between border-b border-zinc-800/80 pb-2">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-orange-400">
-          Share FIRELAB AR
+          Share GRIPFIRE
         </span>
         <button
           type="button"

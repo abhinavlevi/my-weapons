@@ -249,7 +249,7 @@ export function FirelabApp() {
             <span className="h-2.5 w-2.5 animate-ping rounded-full bg-orange-500" />
           </div>
           <p className="text-xs font-medium tracking-wide text-zinc-300">
-            Allow camera access to enter FIRELAB AR
+            Allow camera access to play GRIPFIRE
           </p>
           <p className="text-[11px] text-zinc-500">
             100% local in-browser tracking · nothing is recorded
@@ -410,8 +410,8 @@ export function FirelabApp() {
           <div className="relative">
             <button
               type="button"
-              aria-label="Share FIRELAB AR"
-              title="Share FIRELAB AR"
+              aria-label="Share GRIPFIRE"
+              title="Share GRIPFIRE"
               onClick={() => {
                 audioEngine.playUiClick();
                 setPanel((p) => (p === 'share' ? null : 'share'));

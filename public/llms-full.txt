@@ -1,0 +1,36 @@
+# GRIPFIRE — Complete Product, Gameplay & Technical Reference
+
+## Overview
+GRIPFIRE is a free browser-based Augmented Reality (WebAR) action game and 3D hand-tracking firearm simulator built with Next.js, TypeScript, Three.js, React Three Fiber, and MediaPipe Tasks Vision. It turns any laptop, desktop, or mobile webcam into a real-time 60 FPS AR play space with zero downloads and zero cloud video streaming.
+
+## Supported Interactive 3D Models
+1. **Glock 17 Gen 5 (9×19mm Semi-Automatic Pistol)**
+   - True-to-life 204mm × 139mm proportions scaled automatically to your hand.
+   - Index-finger PIP joint angle trigger squeeze with dry-fire click, muzzle flash, brass casing ejection, and recoil spring-damper kick.
+   - Two-hand grip clutching (cuts recoil by 60%).
+   - Two-hand 1:1 slide racking with automatic slide lock on empty magazine.
+   - Two-hand magazine pull-out, fresh 17-round magazine grab, and magwell seating.
+   - Functional ambidextrous tang/frame thumb safety (`SAFE` / `FIRE`).
+   - Synthesized multi-layered Web Audio API gunshots, slide rack, magazine lock, and brass casing bounces.
+
+2. **Mossberg 590 (12-Gauge Pump-Action Shotgun)**
+   - Two-hand fore-end pump cycling, shell loading, body-mask occlusion, and realistic pump sound effects.
+
+## How to Play
+1. Open GRIPFIRE in Chrome, Safari, Edge, or Firefox and allow local webcam access.
+2. Raise your dominant hand in front of the camera — the 3D weapon automatically locks onto your palm and scales to your hand distance.
+3. Squeeze your index finger to pull the trigger and fire.
+4. Bring your second hand into frame to clutch the grip, rack the slide, pump the shotgun fore-end, or reload magazines.
+5. Switch between Glock 17 and Mossberg 590 anytime using the bottom dock or keys `1` and `2`.
+
+## Keyboard Controls
+- `1` / `2`: Switch between Glock 17 Gen 5 and Mossberg 590
+- `Space`: Trigger pull
+- `S`: Toggle tang safety (`SAFE` / `FIRE`)
+- `L`: Lock or unlock dominant gun hand
+- `H`: Open gesture & keyboard controls guide
+- `D`: Toggle live tracking & performance diagnostics
+
+## Privacy & Security
+- All MediaPipe hand tracking and WebGL rendering run locally in the user's browser via WebAssembly and GPU shaders.
+- No webcam video or audio is recorded, stored, or transmitted over the network.

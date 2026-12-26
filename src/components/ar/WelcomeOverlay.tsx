@@ -44,8 +44,8 @@ export function WelcomeOverlay({
                 <circle cx="12" cy="12" r="1.5" fill="currentColor" />
               </svg>
             </div>
-            <span className="text-sm font-semibold tracking-[0.2em] text-zinc-100">
-              FIRELAB <span className="text-orange-400">AR</span>
+            <span className="text-sm font-bold tracking-[0.2em] text-zinc-100">
+              GRIP<span className="text-orange-400">FIRE</span>
             </span>
           </div>
           <span className="rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-0.5 font-mono text-[10px] text-zinc-400">
@@ -54,7 +54,7 @@ export function WelcomeOverlay({
         </div>
 
         <h1 className="text-xl font-semibold tracking-tight text-zinc-100">
-          Real-Time 3D Hand-Tracking AR
+          Webcam AR Gun &amp; Action Play
         </h1>
         <p className="mt-2 text-xs leading-relaxed text-zinc-400">
           Hold, aim, clutch, rack, pump, and reload life-size 3D models of the
